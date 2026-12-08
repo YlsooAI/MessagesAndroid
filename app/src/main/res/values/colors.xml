@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Colour: brand -->
+    <color name="y_blue">#0064E0</color>
+    <color name="y_ink">#1C2B33</color>
+
+    <!-- Colour: surfaces -->
+    <color name="y_canvas">#FFFFFF</color>
+    <color name="y_soft">#F1F4F7</color>
+
+    <!-- Launcher -->
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>

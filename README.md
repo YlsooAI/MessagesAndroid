@@ -1,0 +1,33 @@
+# Hello World
+
+A single-screen Android app. One message, centred on a calm canvas, in Plus Jakarta
+Sans — light in light mode, dark in dark mode.
+
+## Run it
+
+Open the project in Android Studio and press Run, or from a terminal:
+
+```sh
+./gradlew installDebug          # build + install on a connected device or emulator
+./gradlew assembleDebug         # build only, APK at app/build/outputs/apk/debug/
+```
+
+## What is here
+
+```
+app/src/main/java/com/yavqo/helloworld/MainActivity.kt   the one screen
+app/src/main/res/font/                                  Plus Jakarta Sans 300/400/500 (latin subset)
+app/src/main/res/values/                                colours and light theme
+app/src/main/res/values-night/                          dark theme
+app/src/main/res/mipmap-anydpi-v26/                     adaptive launcher icon
+```
+
+- Kotlin + Jetpack Compose, Material 3.
+- minSdk 26, targetSdk 37, compileSdk 37.2.
+- AGP 9.5.3 with built-in Kotlin, Gradle 9.6.1.
+- No permissions, no network, no dependencies beyond AndroidX Compose and Activity.
+
+The screen follows the Yavqo design language: white canvas (`#FFFFFF`), ink text
+(`#1C2B33`), soft grey bubble (`#F1F4F7`) with a 24dp radius and an 8dp corner where a
+message tail would sit. Dark mode swaps to a midnight canvas (`#050815`) and keeps the
+same geometry.
