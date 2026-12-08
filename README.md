@@ -31,3 +31,22 @@ The screen follows the Yavqo design language: white canvas (`#FFFFFF`), ink text
 (`#1C2B33`), soft grey bubble (`#F1F4F7`) with a 24dp radius and an 8dp corner where a
 message tail would sit. Dark mode swaps to a midnight canvas (`#050815`) and keeps the
 same geometry.
+
+## Releases
+
+Signed APKs are published on the [releases page](https://github.com/YlsooAI/MessagesAndroid/releases).
+Release builds are minified and resource-shrunk, so they are around 800 KB.
+
+Signing is configured at build time from `local.properties` (or the same keys as
+environment variables), and the keystore itself is never committed:
+
+```
+YAVQO_STORE_FILE=~/.yavqo/keystores/messages-release.jks
+YAVQO_STORE_PASSWORD=…
+YAVQO_KEY_ALIAS=messages
+YAVQO_KEY_PASSWORD=…
+```
+
+Keep `messages-release.jks` safe and backed up. Every future update must be signed
+with the same key, or devices will refuse to install it over the current version.
+
