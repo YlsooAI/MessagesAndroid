@@ -2,4 +2,8 @@
 <resources>
     <string name="app_name">Hello World</string>
     <string name="greeting">Hello World</string>
+    <string name="update_available">Update to %1$s</string>
+    <string name="update_downloading">Downloading… %1$d%%</string>
+    <string name="update_installing">Installing…</string>
+    <string name="update_retry">Try again</string>
 </resources>

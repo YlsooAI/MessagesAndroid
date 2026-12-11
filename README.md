@@ -50,3 +50,21 @@ YAVQO_KEY_PASSWORD=…
 Keep `messages-release.jks` safe and backed up. Every future update must be signed
 with the same key, or devices will refuse to install it over the current version.
 
+## In-app updates
+
+The app checks the latest release on GitHub once an hour while it is open. When a newer
+`v*` release carries an APK, an **Update to X** pill appears under the message.
+
+Tapping it downloads the APK from that release and hands it to the Android package
+installer. After the install, `PackageReplacedReceiver` brings the app back to the
+foreground, now running the new version.
+
+Android requires the person to confirm the install in the system installer: a sideloaded
+app cannot replace itself silently without device-owner or root privileges. If installing
+unknown apps is blocked, the button opens that system setting first and resumes the
+download when the app returns.
+
+Two rules keep updates installable: releases must keep the same application ID
+(`com.yavqo.helloworld`) and be signed with the same key.
+
+
