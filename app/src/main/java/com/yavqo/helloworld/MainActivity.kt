@@ -68,6 +68,8 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,46 +127,20 @@ private data class Conversation(
 
 private data class Bubble(val text: String, val link: String? = null)
 
-private val conversations = listOf(
-    Conversation(
-        id = "sunlight",
-        name = "Sunlight",
-        snippet = "Hi! How can I help you?",
-        time = "7 Min.",
-        sparkle = true,
-    ),
-    Conversation(
-        id = "66245",
-        name = "66245",
-        snippet = "Um den angeforderten Dienst zu bezahlen, muss dein Guthaben…",
-        time = "08:55",
-        unread = 17,
-    ),
-    Conversation(
-        id = "chess",
-        name = "Chess",
-        snippet = "Dein Chess Verifizierungscode ist 307794",
-        time = "Fr",
-        unread = 2,
-    ),
-    Conversation(
-        id = "gmx",
-        name = "GMX",
-        snippet = "Ihr Code für die Identitätsprüfung",
-        time = "Fr",
-    ),
-    Conversation(
-        id = "google",
-        name = "Google",
-        snippet = "G-576969 is your Google verification code. Don't share yo…",
-        time = "Fr",
-    ),
-    Conversation(
-        id = "stripe",
-        name = "Stripe",
-        snippet = "Your Stripe verification code is 482913",
-        time = "Mi",
-    ),
+private val sunlightConversation = Conversation(
+    id = "sunlight",
+    name = "Sunlight",
+    snippet = "Hi! How can I help you?",
+    time = "7 Min.",
+    sparkle = true,
+)
+
+/** Every other chat is a row from the `id_accounts` table. */
+private fun YavqoAccount.toConversation() = Conversation(
+    id = "account:$id",
+    name = name.ifBlank { handle },
+    snippet = if (bio.isNotBlank()) bio else "@$handle",
+    time = "",
 )
 
 private const val ALDI_MESSAGE =
@@ -193,8 +169,16 @@ fun MessengerApp(
     update: UpdateManager.State = UpdateManager.State(),
     onUpdate: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    var session by remember { mutableStateOf(YavqoBackend.savedSession(context)) }
     var searching by remember { mutableStateOf(false) }
     var openChat by remember { mutableStateOf<Conversation?>(null) }
+
+    val current = session
+    if (current == null) {
+        LoginScreen(onSignedIn = { session = it })
+        return
+    }
 
     BackHandler(enabled = searching || openChat != null) {
         if (openChat != null) openChat = null else searching = false
@@ -210,9 +194,190 @@ fun MessengerApp(
         else -> InboxScreen(
             update = update,
             onUpdate = onUpdate,
+            email = current.email,
             onSearch = { searching = true },
             onOpenChat = { openChat = it },
+            onSignOut = {
+                YavqoBackend.signOut(context)
+                session = null
+            },
         )
+    }
+}
+
+@Composable
+private fun LoginScreen(onSignedIn: (YavqoSession) -> Unit) {
+    val context = LocalContext.current
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val canSubmit = !busy && email.isNotBlank() && password.isNotEmpty()
+
+    fun submit() {
+        if (!canSubmit) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val session = YavqoBackend.signIn(context, email, password)
+                onSignedIn(session)
+            } catch (e: Exception) {
+                error = e.message ?: "Sign in failed. Try again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(colorResource(R.color.y_blue)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_chat),
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "Messages",
+                color = colorResource(R.color.y_ink),
+                fontFamily = JakartaSans,
+                fontWeight = FontWeight.Light,
+                fontSize = 34.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Sign in with your Yavqo account",
+                color = colorResource(R.color.y_muted),
+                fontFamily = JakartaSans,
+                fontSize = 15.sp,
+            )
+            Spacer(Modifier.height(28.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(colorResource(R.color.y_soft))
+                    .padding(horizontal = 18.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (email.isEmpty()) {
+                    Text(
+                        text = "Email",
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 16.sp,
+                    )
+                }
+                BasicTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = colorResource(R.color.y_ink),
+                        fontFamily = JakartaSans,
+                        fontSize = 16.sp,
+                    ),
+                    cursorBrush = SolidColor(colorResource(R.color.y_blue)),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Next,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(colorResource(R.color.y_soft))
+                    .padding(horizontal = 18.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (password.isEmpty()) {
+                    Text(
+                        text = "Password",
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 16.sp,
+                    )
+                }
+                BasicTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = colorResource(R.color.y_ink),
+                        fontFamily = JakartaSans,
+                        fontSize = 16.sp,
+                    ),
+                    cursorBrush = SolidColor(colorResource(R.color.y_blue)),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            error?.let { message ->
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = message,
+                    color = colorResource(R.color.y_muted),
+                    fontFamily = JakartaSans,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Button(
+                onClick = { submit() },
+                enabled = canSubmit,
+                shape = RoundedCornerShape(percent = 50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colorResource(R.color.y_blue),
+                    contentColor = Color.White,
+                    disabledContainerColor = colorResource(R.color.y_blue).copy(alpha = 0.5f),
+                    disabledContentColor = Color.White,
+                ),
+                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+            ) {
+                Text(
+                    text = if (busy) "Signing in…" else "Sign in",
+                    fontFamily = JakartaSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                )
+            }
+        }
     }
 }
 
@@ -220,9 +385,44 @@ fun MessengerApp(
 private fun InboxScreen(
     update: UpdateManager.State,
     onUpdate: () -> Unit,
+    email: String,
     onSearch: () -> Unit,
     onOpenChat: (Conversation) -> Unit,
+    onSignOut: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var accounts by remember { mutableStateOf<List<YavqoAccount>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableStateOf(0) }
+    var pickerOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(reloadKey) {
+        loading = true
+        error = null
+        try {
+            accounts = YavqoBackend.listAccounts(context)
+        } catch (e: Exception) {
+            error = e.message ?: "Could not load accounts."
+        }
+        loading = false
+    }
+
+    if (pickerOpen) {
+        AccountsPickerScreen(
+            accounts = accounts,
+            loading = loading,
+            error = error,
+            onRetry = { reloadKey++ },
+            onPick = { account ->
+                pickerOpen = false
+                onOpenChat(account.toConversation())
+            },
+            onBack = { pickerOpen = false },
+        )
+        return
+    }
+
     Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
         Column(
             modifier = Modifier
@@ -260,11 +460,12 @@ private fun InboxScreen(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(colorResource(R.color.y_blue)),
+                        .background(colorResource(R.color.y_blue))
+                        .clickable(onClick = onSignOut),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "L",
+                        text = email.firstOrNull()?.uppercase() ?: "?",
                         color = Color.White,
                         fontFamily = JakartaSans,
                         fontWeight = FontWeight.Medium,
@@ -294,12 +495,54 @@ private fun InboxScreen(
                         .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                         .background(colorResource(R.color.y_soft)),
                 ) {
+                    val rows = listOf(sunlightConversation) + accounts.map { it.toConversation() }
                     LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 128.dp)) {
-                        items(conversations, key = { it.id }) { conversation ->
+                        items(rows, key = { it.id }) { conversation ->
                             ConversationRow(
                                 conversation = conversation,
                                 onClick = { onOpenChat(conversation) },
                             )
+                        }
+                        item(key = "status") {
+                            when {
+                                loading -> Text(
+                                    text = "Loading accounts…",
+                                    color = colorResource(R.color.y_muted),
+                                    fontFamily = JakartaSans,
+                                    fontSize = 14.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                                )
+                                error != null -> Column(
+                                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = error.orEmpty(),
+                                        color = colorResource(R.color.y_muted),
+                                        fontFamily = JakartaSans,
+                                        fontSize = 14.sp,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = "Retry",
+                                        color = colorResource(R.color.y_blue),
+                                        fontFamily = JakartaSans,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 15.sp,
+                                        modifier = Modifier.clickable { reloadKey++ },
+                                    )
+                                }
+                                accounts.isEmpty() -> Text(
+                                    text = "No accounts yet",
+                                    color = colorResource(R.color.y_muted),
+                                    fontFamily = JakartaSans,
+                                    fontSize = 14.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -329,7 +572,8 @@ private fun InboxScreen(
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape)
-                            .background(colorResource(R.color.y_blue)),
+                            .background(colorResource(R.color.y_blue))
+                            .clickable { pickerOpen = true },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -338,6 +582,136 @@ private fun InboxScreen(
                             tint = Color.White,
                             modifier = Modifier.size(24.dp),
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountsPickerScreen(
+    accounts: List<YavqoAccount>,
+    loading: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
+    onPick: (YavqoAccount) -> Unit,
+    onBack: () -> Unit,
+) {
+    Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_back),
+                        contentDescription = "Back",
+                        tint = colorResource(R.color.y_ink),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Text(
+                    text = "New message",
+                    color = colorResource(R.color.y_ink),
+                    fontFamily = JakartaSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 20.sp,
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .background(colorResource(R.color.y_soft)),
+            ) {
+                when {
+                    loading -> Text(
+                        text = "Loading accounts…",
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                    )
+                    error != null -> Column(
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = error,
+                            color = colorResource(R.color.y_muted),
+                            fontFamily = JakartaSans,
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Retry",
+                            color = colorResource(R.color.y_blue),
+                            fontFamily = JakartaSans,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                            modifier = Modifier.clickable(onClick = onRetry),
+                        )
+                    }
+                    accounts.isEmpty() -> Text(
+                        text = "No accounts yet",
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                    )
+                    else -> LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
+                        items(accounts, key = { it.id }) { account ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPick(account) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(colorResource(R.color.y_avatar)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = account.name.firstOrNull()?.uppercase() ?: "?",
+                                        color = colorResource(R.color.y_muted),
+                                        fontFamily = JakartaSans,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 18.sp,
+                                    )
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = account.name,
+                                        color = colorResource(R.color.y_ink),
+                                        fontFamily = JakartaSans,
+                                        fontSize = 17.sp,
+                                    )
+                                    Text(
+                                        text = "@" + account.handle,
+                                        color = colorResource(R.color.y_muted),
+                                        fontFamily = JakartaSans,
+                                        fontSize = 14.sp,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1042,9 +1416,17 @@ private fun InboxPreview() {
             version = "0.0.3",
         ),
         onUpdate = {},
+        email = "user@yavqo.com",
         onSearch = {},
         onOpenChat = {},
+        onSignOut = {},
     )
+}
+
+@Preview(name = "Login light", showBackground = true)
+@Composable
+private fun LoginPreview() {
+    LoginScreen(onSignedIn = {})
 }
 
 @Preview(name = "Search light", showBackground = true)
@@ -1057,5 +1439,5 @@ private fun SearchPreview() {
 @Preview(name = "Chat dark", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun ChatPreview() {
-    ChatScreen(conversation = conversations[1], onBack = {})
+    ChatScreen(conversation = sunlightConversation, onBack = {})
 }
