@@ -58,44 +58,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
+import java.time.Instant
 import java.util.UUID
-
-private data class VoiceNote(val id: String, val path: String, val durationMs: Long)
-
-private fun voicePrefsKey(chatId: String) = "voice_" + chatId
-
-private fun loadVoiceNotes(context: Context, chatId: String): List<VoiceNote> {
-    val raw = context.getSharedPreferences("voice_messages", Context.MODE_PRIVATE)
-        .getString(voicePrefsKey(chatId), null) ?: return emptyList()
-    val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-    return (0 until array.length()).mapNotNull { index ->
-        val row = array.optJSONObject(index) ?: return@mapNotNull null
-        val path = row.optString("path")
-        if (path.isBlank() || !File(path).exists()) return@mapNotNull null
-        VoiceNote(row.optString("id"), path, row.optLong("durationMs"))
-    }
-}
-
-private fun saveVoiceNotes(context: Context, chatId: String, notes: List<VoiceNote>) {
-    val array = JSONArray()
-    notes.forEach { note ->
-        array.put(
-            JSONObject()
-                .put("id", note.id)
-                .put("path", note.path)
-                .put("durationMs", note.durationMs),
-        )
-    }
-    context.getSharedPreferences("voice_messages", Context.MODE_PRIVATE)
-        .edit()
-        .putString(voicePrefsKey(chatId), array.toString())
-        .apply()
-}
 
 private fun formatVoiceTime(seconds: Int): String = "%d:%02d".format(seconds / 60, seconds % 60)
 
@@ -103,16 +71,18 @@ private fun formatVoiceTime(seconds: Int): String = "%d:%02d".format(seconds / 6
 internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
     val context = LocalContext.current
     val otherId = conversation.id.removePrefix("account:")
-    val chatId = conversation.id
 
     var me by remember { mutableStateOf<YavqoAccount?>(null) }
     var messages by remember { mutableStateOf<List<DirectMessage>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
+    var refreshTick by remember { mutableStateOf(0) }
+    var peerTyping by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
+    var editingId by remember { mutableStateOf<String?>(null) }
     var sending by remember { mutableStateOf(false) }
-    var notes by remember(chatId) { mutableStateOf(loadVoiceNotes(context, chatId)) }
+    var uploading by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var recordSeconds by remember { mutableStateOf(0) }
     var playingId by remember { mutableStateOf<String?>(null) }
@@ -120,30 +90,58 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
     var recordFile by remember { mutableStateOf<File?>(null) }
     var recordStart by remember { mutableStateOf(0L) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var lastTypingSent by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
-    LaunchedEffect(reloadKey) {
-        loading = true
-        error = null
+    suspend fun reload(showSpinner: Boolean, silent: Boolean) {
+        if (showSpinner) loading = true
         try {
-            val myAccount = YavqoBackend.myAccount(context)
-            me = myAccount
-            messages = if (myAccount == null) emptyList()
-            else YavqoBackend.listDirectMessages(context, myAccount.id, otherId)
+            val myAccount = me ?: YavqoBackend.myAccount(context).also { me = it }
+            if (myAccount == null) {
+                messages = emptyList()
+                if (!silent) error = null
+                loading = false
+                return
+            }
+            var list = YavqoBackend.listDirectMessages(context, myAccount.id, otherId)
+            if (list.any { it.recipientId == myAccount.id && it.readAt == null }) {
+                YavqoBackend.markRead(context, myAccount.id, otherId)
+                val now = Instant.now().toString()
+                list = list.map { message ->
+                    if (message.recipientId == myAccount.id && message.readAt == null) {
+                        message.copy(readAt = now)
+                    } else {
+                        message
+                    }
+                }
+            }
+            messages = list
+            peerTyping = YavqoBackend.isPeerTyping(context, myAccount.id, otherId)
+            if (!silent) error = null
         } catch (e: Exception) {
-            error = e.message ?: "Could not load messages."
+            if (!silent) error = e.message ?: "Could not load messages."
         }
         loading = false
     }
 
-    // Check for new messages while the chat is open.
-    LaunchedEffect(me?.id) {
-        val myId = me?.id ?: return@LaunchedEffect
-        while (true) {
-            delay(4000)
-            runCatching {
-                messages = YavqoBackend.listDirectMessages(context, myId, otherId)
+    LaunchedEffect(reloadKey) { reload(showSpinner = true, silent = false) }
+    LaunchedEffect(refreshTick) { if (refreshTick > 0) reload(showSpinner = false, silent = true) }
+
+    // Live updates through Supabase Realtime, with a slow poll as a safety net.
+    LaunchedEffect(Unit) {
+        val token = YavqoBackend.savedSession(context)?.accessToken ?: return@LaunchedEffect
+        coroutineScope {
+            launch {
+                realtimeUpdates(token) {
+                    scope.launch { refreshTick++ }
+                }
+            }
+            launch {
+                while (true) {
+                    delay(15_000)
+                    refreshTick++
+                }
             }
         }
     }
@@ -172,18 +170,40 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
         val text = input.trim()
         val myId = me?.id ?: return
         if (text.isEmpty() || sending) return
-        input = ""
-        error = null
         sending = true
+        error = null
+        val editTarget = editingId
         scope.launch {
             try {
-                YavqoBackend.sendDirectMessage(context, myId, otherId, text)
-                messages = YavqoBackend.listDirectMessages(context, myId, otherId)
+                if (editTarget != null) {
+                    YavqoBackend.editDirectMessage(context, editTarget, text)
+                    editingId = null
+                } else {
+                    YavqoBackend.sendDirectMessage(context, myId, otherId, text)
+                }
+                input = ""
+                reload(showSpinner = false, silent = true)
             } catch (e: Exception) {
                 error = e.message ?: "Could not send the message."
                 if (input.isBlank()) input = text
             } finally {
                 sending = false
+            }
+        }
+    }
+
+    fun deleteMessage(messageId: String) {
+        error = null
+        scope.launch {
+            try {
+                YavqoBackend.deleteDirectMessage(context, messageId)
+                if (editingId == messageId) {
+                    editingId = null
+                    input = ""
+                }
+                reload(showSpinner = false, silent = true)
+            } catch (e: Exception) {
+                error = e.message ?: "Could not delete the message."
             }
         }
     }
@@ -223,27 +243,39 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
         recordFile = null
         runCatching { r.stop() }
         runCatching { r.release() }
-        if (save && file != null && file.exists() && duration >= 500) {
-            val updated = notes + VoiceNote(UUID.randomUUID().toString(), file.absolutePath, duration)
-            notes = updated
-            saveVoiceNotes(context, chatId, updated)
+        val myId = me?.id
+        if (save && myId != null && file != null && file.exists() && duration >= 500) {
+            error = null
+            scope.launch {
+                uploading = true
+                try {
+                    val path = YavqoBackend.uploadVoice(context, myId, file)
+                    YavqoBackend.sendVoiceMessage(context, myId, otherId, path, duration)
+                    runCatching { file.delete() }
+                    reload(showSpinner = false, silent = true)
+                } catch (e: Exception) {
+                    error = e.message ?: "Could not send the voice message."
+                } finally {
+                    uploading = false
+                }
+            }
         } else if (file != null) {
             runCatching { file.delete() }
         }
     }
 
-    fun togglePlay(note: VoiceNote) {
+    fun togglePlay(messageId: String, path: String) {
         runCatching { player?.stop() }
         runCatching { player?.release() }
         player = null
-        if (playingId == note.id) {
+        if (playingId == messageId) {
             playingId = null
             return
         }
         playingId = null
         try {
             val p = MediaPlayer()
-            p.setDataSource(note.path)
+            p.setDataSource(path)
             p.prepare()
             p.setOnCompletionListener {
                 runCatching { it.release() }
@@ -252,7 +284,7 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
             }
             p.start()
             player = p
-            playingId = note.id
+            playingId = messageId
         } catch (e: Exception) {
             error = "Can't play this voice message."
         }
@@ -320,14 +352,23 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                Text(
-                    text = conversation.name,
-                    color = colorResource(R.color.y_ink),
-                    fontFamily = JakartaSans,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 20.sp,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = conversation.name,
+                        color = colorResource(R.color.y_ink),
+                        fontFamily = JakartaSans,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 20.sp,
+                    )
+                    if (peerTyping) {
+                        Text(
+                            text = "typing…",
+                            color = colorResource(R.color.y_blue),
+                            fontFamily = JakartaSans,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
             }
 
             Column(
@@ -358,7 +399,7 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                     )
                 } else {
-                    if (messages.isEmpty() && notes.isEmpty()) {
+                    if (messages.isEmpty()) {
                         Text(
                             text = "No messages yet. Say hi.",
                             color = colorResource(R.color.y_muted),
@@ -369,15 +410,64 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
                         )
                     }
                     messages.forEach { message ->
-                        ChatBubble(text = message.body, mine = message.senderId == myId)
+                        val mine = message.senderId == myId
+                        if (message.kind == "voice") {
+                            VoiceBubble(
+                                message = message,
+                                mine = mine,
+                                playing = playingId == message.id,
+                                onPlay = { path -> togglePlay(message.id, path) },
+                            )
+                        } else {
+                            ChatBubble(
+                                text = message.body,
+                                mine = mine,
+                                edited = message.editedAt != null,
+                            )
+                        }
+                        if (mine) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (message.readAt != null) "Read" else "Sent",
+                                    color = colorResource(R.color.y_muted),
+                                    fontFamily = JakartaSans,
+                                    fontSize = 12.sp,
+                                )
+                                if (message.kind == "text") {
+                                    Text(
+                                        text = "  ·  Edit",
+                                        color = colorResource(R.color.y_blue),
+                                        fontFamily = JakartaSans,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.clickable {
+                                            editingId = message.id
+                                            input = message.body
+                                        },
+                                    )
+                                }
+                                Text(
+                                    text = "  ·  Delete",
+                                    color = colorResource(R.color.y_blue),
+                                    fontFamily = JakartaSans,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.clickable { deleteMessage(message.id) },
+                                )
+                            }
+                        }
                     }
-                    notes.forEach { note ->
-                        VoiceBubble(
-                            note = note,
-                            playing = playingId == note.id,
-                            onPlay = { togglePlay(note) },
-                        )
-                    }
+                }
+                if (uploading) {
+                    Text(
+                        text = "Sending voice message…",
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 14.sp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
                 error?.let { message ->
                     Text(
@@ -402,6 +492,34 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(6.dp))
+            }
+
+            if (editingId != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Editing message",
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "Cancel",
+                        color = colorResource(R.color.y_blue),
+                        fontFamily = JakartaSans,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp,
+                        modifier = Modifier.clickable {
+                            editingId = null
+                            input = ""
+                        },
+                    )
+                }
             }
 
             Row(
@@ -431,8 +549,11 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
                     Box(modifier = Modifier.weight(1f)) {
                         if (input.isEmpty() || recording) {
                             Text(
-                                text = if (recording) "Recording… " + formatVoiceTime(recordSeconds) + " · tap to stop"
-                                else "Text message",
+                                text = when {
+                                    recording -> "Recording… " + formatVoiceTime(recordSeconds) + " · tap to stop"
+                                    editingId != null -> "Edit message"
+                                    else -> "Text message"
+                                },
                                 color = if (recording) colorResource(R.color.y_blue)
                                 else colorResource(R.color.y_muted),
                                 fontFamily = JakartaSans,
@@ -441,7 +562,19 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
                         }
                         BasicTextField(
                             value = input,
-                            onValueChange = { input = it },
+                            onValueChange = { value ->
+                                input = value
+                                val currentId = me?.id
+                                if (currentId != null && !recording) {
+                                    val now = System.currentTimeMillis()
+                                    if (value.isNotBlank() && now - lastTypingSent > 2000) {
+                                        lastTypingSent = now
+                                        scope.launch {
+                                            runCatching { YavqoBackend.setTyping(context, currentId, otherId) }
+                                        }
+                                    }
+                                }
+                            },
                             singleLine = true,
                             enabled = !recording,
                             textStyle = TextStyle(
@@ -481,59 +614,115 @@ internal fun AccountChatScreen(conversation: Conversation, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ChatBubble(text: String, mine: Boolean) {
+private fun ChatBubble(text: String, mine: Boolean, edited: Boolean) {
     val shape = if (mine) {
         RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
     } else {
         RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
     }
+    val textColor = if (mine) Color.White else colorResource(R.color.y_ink)
     Box(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
-        Text(
-            text = text,
-            color = if (mine) Color.White else colorResource(R.color.y_ink),
-            fontFamily = JakartaSans,
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
+        Column(
             modifier = Modifier
                 .widthIn(max = 320.dp)
                 .clip(shape)
                 .background(if (mine) colorResource(R.color.y_blue) else colorResource(R.color.y_soft))
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-        )
+        ) {
+            Text(
+                text = text,
+                color = textColor,
+                fontFamily = JakartaSans,
+                fontSize = 16.sp,
+                lineHeight = 24.sp,
+            )
+            if (edited) {
+                Text(
+                    text = "edited",
+                    color = textColor.copy(alpha = 0.7f),
+                    fontFamily = JakartaSans,
+                    fontSize = 11.sp,
+                    modifier = Modifier.align(Alignment.End),
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun VoiceBubble(note: VoiceNote, playing: Boolean, onPlay: () -> Unit) {
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+private fun VoiceBubble(
+    message: DirectMessage,
+    mine: Boolean,
+    playing: Boolean,
+    onPlay: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var localPath by remember(message.id) { mutableStateOf<String?>(null) }
+    var loadError by remember(message.id) { mutableStateOf(false) }
+
+    LaunchedEffect(message.id) {
+        runCatching {
+            YavqoBackend.downloadVoice(
+                context,
+                message.body,
+                File(context.cacheDir, "voice_" + message.id + ".m4a"),
+            )
+        }.onSuccess { localPath = it }.onFailure { loadError = true }
+    }
+
+    val shape = if (mine) {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
+    } else {
+        RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
+    }
+    val foreground = if (mine) Color.White else colorResource(R.color.y_ink)
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp))
-                .background(colorResource(R.color.y_blue))
-                .clickable(onClick = onPlay)
+                .clip(shape)
+                .background(if (mine) colorResource(R.color.y_blue) else colorResource(R.color.y_soft))
+                .clickable(enabled = localPath != null) {
+                    localPath?.let(onPlay)
+                    if (loadError) {
+                        loadError = false
+                        scope.launch {
+                            runCatching {
+                                YavqoBackend.downloadVoice(
+                                    context,
+                                    message.body,
+                                    File(context.cacheDir, "voice_" + message.id + ".m4a"),
+                                )
+                            }.onSuccess { localPath = it }.onFailure { loadError = true }
+                        }
+                    }
+                }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 painter = painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
                 contentDescription = if (playing) "Pause" else "Play",
-                tint = Color.White,
+                tint = foreground,
                 modifier = Modifier.size(22.dp),
             )
             Spacer(Modifier.width(10.dp))
             Icon(
                 painter = painterResource(R.drawable.ic_mic),
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.8f),
+                tint = foreground.copy(alpha = 0.8f),
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = formatVoiceTime((note.durationMs / 1000).toInt()),
-                color = Color.White,
+                text = if (loadError) "Tap to retry" else formatVoiceTime((message.durationMs / 1000).toInt()),
+                color = foreground,
                 fontFamily = JakartaSans,
                 fontWeight = FontWeight.Medium,
                 fontSize = 15.sp,

@@ -6,9 +6,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.util.UUID
 
 data class YavqoAccount(
     val id: String,
@@ -32,20 +36,28 @@ data class DirectMessage(
     val recipientId: String,
     val body: String,
     val createdAt: String,
+    val kind: String,
+    val durationMs: Long,
+    val editedAt: String?,
+    val readAt: String?,
 )
 
 /**
- * Supabase email sign-in and the `id_accounts` table (Yavqo accounts).
- * The app key is public. Reads and writes use the signed-in user's token.
+ * Supabase email sign-in, the `id_accounts` table (Yavqo accounts),
+ * direct messages, typing state and voice files in Storage.
+ * The app key is public. Calls use the signed-in user's token.
  */
 object YavqoBackend {
 
-    private const val BASE = "https://ikjugnimawkoatkbvpgk.supabase.co"
+    const val BASE = "https://ikjugnimawkoatkbvpgk.supabase.co"
     private const val KEY = "sb_publishable_X4TxQSmN52bx_1bf6jIMPQ_8c2k81CM"
     private const val PREFS = "yavqo_auth"
+    private const val VOICE_BUCKET = "messenger-attachments"
+    private const val ACCOUNT_FIELDS = "id,handle,display_name,bio,avatar_url,isVerified"
+    private const val MESSAGE_FIELDS =
+        "id,sender_id,recipient_id,body,created_at,kind,duration_ms,edited_at,read_at"
     private const val ACCOUNTS_PATH =
-        "/rest/v1/id_accounts?select=id,handle,display_name,bio,avatar_url,isVerified" +
-            "&order=created_at.desc&limit=200"
+        "/rest/v1/id_accounts?select=$ACCOUNT_FIELDS&order=created_at.desc&limit=200"
 
     fun savedSession(context: Context): YavqoSession? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -101,14 +113,13 @@ object YavqoBackend {
         val text = authed(
             context,
             "GET",
-            "/rest/v1/id_accounts?select=id,handle,display_name,bio,avatar_url,isVerified" +
-                "&user_id=eq.${session.userId}&limit=1",
+            "/rest/v1/id_accounts?select=$ACCOUNT_FIELDS&user_id=eq.${session.userId}&limit=1",
         )
         val rows = JSONArray(text)
         if (rows.length() == 0) null else rows.getJSONObject(0).toAccount()
     }
 
-    /** Text messages between two `id_accounts` accounts, oldest first. */
+    /** Text and voice messages between two `id_accounts` accounts, oldest first. */
     suspend fun listDirectMessages(
         context: Context,
         meId: String,
@@ -117,22 +128,13 @@ object YavqoBackend {
         val text = authed(
             context,
             "GET",
-            "/rest/v1/messenger_direct_messages?select=id,sender_id,recipient_id,body,created_at" +
+            "/rest/v1/messenger_direct_messages?select=$MESSAGE_FIELDS" +
                 "&or=(and(sender_id.eq.$meId,recipient_id.eq.$otherId)," +
                 "and(sender_id.eq.$otherId,recipient_id.eq.$meId))" +
                 "&order=created_at.asc&limit=300",
         )
         val rows = JSONArray(text)
-        (0 until rows.length()).map { index ->
-            val row = rows.getJSONObject(index)
-            DirectMessage(
-                id = row.getString("id"),
-                senderId = row.getString("sender_id"),
-                recipientId = row.getString("recipient_id"),
-                body = row.optString("body"),
-                createdAt = row.optString("created_at"),
-            )
-        }
+        (0 until rows.length()).map { index -> rows.getJSONObject(index).toMessage() }
     }
 
     suspend fun sendDirectMessage(
@@ -145,6 +147,7 @@ object YavqoBackend {
             .put("sender_id", meId)
             .put("recipient_id", otherId)
             .put("body", body)
+            .put("kind", "text")
             .toString()
         authed(
             context,
@@ -153,6 +156,177 @@ object YavqoBackend {
             body = payload,
             prefer = "return=minimal",
         )
+        clearTyping(context, meId, otherId)
+    }
+
+    suspend fun sendVoiceMessage(
+        context: Context,
+        meId: String,
+        otherId: String,
+        storagePath: String,
+        durationMs: Long,
+    ) = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("sender_id", meId)
+            .put("recipient_id", otherId)
+            .put("body", storagePath)
+            .put("kind", "voice")
+            .put("duration_ms", durationMs)
+            .toString()
+        authed(
+            context,
+            "POST",
+            "/rest/v1/messenger_direct_messages",
+            body = payload,
+            prefer = "return=minimal",
+        )
+    }
+
+    suspend fun editDirectMessage(context: Context, messageId: String, newBody: String) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject()
+                .put("body", newBody)
+                .put("edited_at", Instant.now().toString())
+                .toString()
+            authed(
+                context,
+                "PATCH",
+                "/rest/v1/messenger_direct_messages?id=eq.$messageId",
+                body = payload,
+                prefer = "return=minimal",
+            )
+        }
+
+    suspend fun deleteDirectMessage(context: Context, messageId: String) =
+        withContext(Dispatchers.IO) {
+            authed(
+                context,
+                "DELETE",
+                "/rest/v1/messenger_direct_messages?id=eq.$messageId",
+                prefer = "return=minimal",
+            )
+        }
+
+    /** Marks all messages from [otherId] to [meId] as read. */
+    suspend fun markRead(context: Context, meId: String, otherId: String) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().put("read_at", Instant.now().toString()).toString()
+            authed(
+                context,
+                "PATCH",
+                "/rest/v1/messenger_direct_messages?recipient_id=eq.$meId" +
+                    "&sender_id=eq.$otherId&read_at=is.null",
+                body = payload,
+                prefer = "return=minimal",
+            )
+        }
+
+    suspend fun setTyping(context: Context, meId: String, otherId: String) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONArray().put(
+                JSONObject()
+                    .put("account_id", meId)
+                    .put("peer_id", otherId)
+                    .put("updated_at", Instant.now().toString()),
+            ).toString()
+            authed(
+                context,
+                "POST",
+                "/rest/v1/messenger_typing?on_conflict=account_id,peer_id",
+                body = payload,
+                prefer = "resolution=merge-duplicates,return=minimal",
+            )
+        }
+
+    suspend fun clearTyping(context: Context, meId: String, otherId: String) =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                authed(
+                    context,
+                    "DELETE",
+                    "/rest/v1/messenger_typing?account_id=eq.$meId&peer_id=eq.$otherId",
+                    prefer = "return=minimal",
+                )
+            }
+        }
+
+    suspend fun isPeerTyping(context: Context, meId: String, otherId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val text = authed(
+                    context,
+                    "GET",
+                    "/rest/v1/messenger_typing?select=updated_at&account_id=eq.$otherId" +
+                        "&peer_id=eq.$meId&limit=1",
+                )
+                val rows = JSONArray(text)
+                if (rows.length() == 0) return@runCatching false
+                val stamp = rows.getJSONObject(0).optString("updated_at")
+                val updated = runCatching { OffsetDateTime.parse(stamp).toInstant() }.getOrNull()
+                    ?: return@runCatching false
+                val age = Instant.now().toEpochMilli() - updated.toEpochMilli()
+                age in 0..6000
+            }.getOrDefault(false)
+        }
+
+    /** Uploads a voice file and returns its Storage path. */
+    suspend fun uploadVoice(context: Context, meId: String, file: File): String =
+        withContext(Dispatchers.IO) {
+            val path = "voice/$meId/${UUID.randomUUID()}.m4a"
+            val token = freshToken(context)
+            val url = "$BASE/storage/v1/object/$VOICE_BUCKET/$path"
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 30_000
+                doOutput = true
+                setRequestProperty("apikey", KEY)
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "audio/mp4")
+                setRequestProperty("x-upsert", "false")
+            }
+            try {
+                connection.outputStream.use { it.write(file.readBytes()) }
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    throw IOException(readError(text, "Could not send the voice message."))
+                }
+            } finally {
+                connection.disconnect()
+            }
+            path
+        }
+
+    /** Downloads a voice file to [target] and returns its path. */
+    suspend fun downloadVoice(context: Context, storagePath: String, target: File): String =
+        withContext(Dispatchers.IO) {
+            if (target.exists() && target.length() > 0) return@withContext target.absolutePath
+            val token = freshToken(context)
+            val url = "$BASE/storage/v1/object/authenticated/$VOICE_BUCKET/$storagePath"
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 30_000
+                setRequestProperty("apikey", KEY)
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            try {
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    throw IOException("Could not load the voice message.")
+                }
+                target.parentFile?.mkdirs()
+                connection.inputStream.use { input -> target.outputStream().use { input.copyTo(it) } }
+            } finally {
+                connection.disconnect()
+            }
+            target.absolutePath
+        }
+
+    private suspend fun freshToken(context: Context): String {
+        val session = savedSession(context) ?: throw IOException("Please sign in again.")
+        return session.accessToken
     }
 
     private suspend fun authed(
@@ -191,6 +365,18 @@ object YavqoBackend {
             verified = optBoolean("isVerified", false),
         )
     }
+
+    private fun JSONObject.toMessage(): DirectMessage = DirectMessage(
+        id = getString("id"),
+        senderId = getString("sender_id"),
+        recipientId = getString("recipient_id"),
+        body = optString("body"),
+        createdAt = optString("created_at"),
+        kind = optString("kind").ifBlank { "text" },
+        durationMs = if (isNull("duration_ms")) 0L else optLong("duration_ms", 0L),
+        editedAt = if (isNull("edited_at")) null else optString("edited_at"),
+        readAt = if (isNull("read_at")) null else optString("read_at"),
+    )
 
     private suspend fun refresh(context: Context, session: YavqoSession): YavqoSession? =
         withContext(Dispatchers.IO) {
