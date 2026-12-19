@@ -1,5 +1,6 @@
 package com.yavqo.helloworld
 
+import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -57,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -75,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yavqo.helloworld.update.UpdateManager
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,7 +106,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /** Plus Jakarta Sans, the Yavqo brand typeface. */
-private val JakartaSans = FontFamily(
+internal val JakartaSans = FontFamily(
     Font(R.font.plus_jakarta_sans_light, FontWeight.Light),
     Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
     Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
@@ -674,11 +678,37 @@ private fun MockChatScreen(conversation: Conversation, onBack: () -> Unit) {
 
 private data class SunlightMessage(val text: String, val fromUser: Boolean)
 
+private fun loadSunlightMessages(context: Context): List<SunlightMessage> {
+    val raw = context.getSharedPreferences("sunlight_chat", Context.MODE_PRIVATE)
+        .getString("messages", null)
+    if (raw != null) {
+        val array = runCatching { JSONArray(raw) }.getOrNull()
+        if (array != null && array.length() > 0) {
+            return (0 until array.length()).mapNotNull { index ->
+                val row = array.optJSONObject(index) ?: return@mapNotNull null
+                SunlightMessage(row.optString("text"), row.optBoolean("fromUser"))
+            }
+        }
+    }
+    return listOf(SunlightMessage("Hi! I'm Sunlight. How can I help you?", false))
+}
+
+private fun saveSunlightMessages(context: Context, messages: List<SunlightMessage>) {
+    val array = JSONArray()
+    messages.forEach { message ->
+        array.put(JSONObject().put("text", message.text).put("fromUser", message.fromUser))
+    }
+    context.getSharedPreferences("sunlight_chat", Context.MODE_PRIVATE)
+        .edit()
+        .putString("messages", array.toString())
+        .apply()
+}
+
 @Composable
 private fun SunlightChatScreen(conversation: Conversation, onBack: () -> Unit) {
-    var messages by remember {
-        mutableStateOf(listOf(SunlightMessage("Hi! I'm Sunlight. How can I help you?", false)))
-    }
+    val context = LocalContext.current
+    var messages by remember { mutableStateOf(loadSunlightMessages(context)) }
+    LaunchedEffect(messages) { saveSunlightMessages(context, messages) }
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -898,21 +928,31 @@ private fun SunlightBubble(message: SunlightMessage) {
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = if (message.fromUser) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
-        Text(
-            text = message.text,
-            color = if (message.fromUser) Color.White else colorResource(R.color.y_ink),
-            fontFamily = JakartaSans,
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
-            modifier = Modifier
-                .widthIn(max = 320.dp)
-                .clip(shape)
-                .background(
-                    if (message.fromUser) colorResource(R.color.y_blue)
-                    else colorResource(R.color.y_soft),
-                )
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        )
+        val textColor = if (message.fromUser) Color.White else colorResource(R.color.y_ink)
+        if (message.fromUser) {
+            Text(
+                text = message.text,
+                color = textColor,
+                fontFamily = JakartaSans,
+                fontSize = 16.sp,
+                lineHeight = 24.sp,
+                modifier = Modifier
+                    .widthIn(max = 320.dp)
+                    .clip(shape)
+                    .background(colorResource(R.color.y_blue))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            )
+        } else {
+            MarkdownText(
+                text = message.text,
+                color = textColor,
+                modifier = Modifier
+                    .widthIn(max = 320.dp)
+                    .clip(shape)
+                    .background(colorResource(R.color.y_soft))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            )
+        }
     }
 }
 
