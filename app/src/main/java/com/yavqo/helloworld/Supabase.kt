@@ -26,6 +26,14 @@ data class YavqoSession(
     val email: String,
 )
 
+data class DirectMessage(
+    val id: String,
+    val senderId: String,
+    val recipientId: String,
+    val body: String,
+    val createdAt: String,
+)
+
 /**
  * Supabase email sign-in and the `id_accounts` table (Yavqo accounts).
  * The app key is public. Reads and writes use the signed-in user's token.
@@ -82,28 +90,106 @@ object YavqoBackend {
 
     /** All accounts in `id_accounts`, newest first. */
     suspend fun listAccounts(context: Context): List<YavqoAccount> = withContext(Dispatchers.IO) {
+        val text = authed(context, "GET", ACCOUNTS_PATH)
+        val rows = JSONArray(text)
+        (0 until rows.length()).map { index -> rows.getJSONObject(index).toAccount() }
+    }
+
+    /** The signed-in user's own row in `id_accounts`, if one exists. */
+    suspend fun myAccount(context: Context): YavqoAccount? = withContext(Dispatchers.IO) {
         val session = savedSession(context) ?: throw IOException("Please sign in again.")
-        var (code, text) = request("GET", BASE + ACCOUNTS_PATH, body = null, bearer = session.accessToken)
-        if (code == 401) {
-            val fresh = refresh(context, session) ?: throw IOException("Your session ended. Sign in again.")
-            val retry = request("GET", BASE + ACCOUNTS_PATH, body = null, bearer = fresh.accessToken)
-            code = retry.first
-            text = retry.second
-        }
-        if (code !in 200..299) throw IOException(readError(text, "Could not load accounts."))
+        val text = authed(
+            context,
+            "GET",
+            "/rest/v1/id_accounts?select=id,handle,display_name,bio,avatar_url,isVerified" +
+                "&user_id=eq.${session.userId}&limit=1",
+        )
+        val rows = JSONArray(text)
+        if (rows.length() == 0) null else rows.getJSONObject(0).toAccount()
+    }
+
+    /** Text messages between two `id_accounts` accounts, oldest first. */
+    suspend fun listDirectMessages(
+        context: Context,
+        meId: String,
+        otherId: String,
+    ): List<DirectMessage> = withContext(Dispatchers.IO) {
+        val text = authed(
+            context,
+            "GET",
+            "/rest/v1/messenger_direct_messages?select=id,sender_id,recipient_id,body,created_at" +
+                "&or=(and(sender_id.eq.$meId,recipient_id.eq.$otherId)," +
+                "and(sender_id.eq.$otherId,recipient_id.eq.$meId))" +
+                "&order=created_at.asc&limit=300",
+        )
         val rows = JSONArray(text)
         (0 until rows.length()).map { index ->
             val row = rows.getJSONObject(index)
-            val handle = row.optString("handle")
-            YavqoAccount(
+            DirectMessage(
                 id = row.getString("id"),
-                handle = handle,
-                name = row.optString("display_name").ifBlank { handle },
-                bio = row.optString("bio"),
-                avatarUrl = row.optString("avatar_url"),
-                verified = row.optBoolean("isVerified", false),
+                senderId = row.getString("sender_id"),
+                recipientId = row.getString("recipient_id"),
+                body = row.optString("body"),
+                createdAt = row.optString("created_at"),
             )
         }
+    }
+
+    suspend fun sendDirectMessage(
+        context: Context,
+        meId: String,
+        otherId: String,
+        body: String,
+    ) = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("sender_id", meId)
+            .put("recipient_id", otherId)
+            .put("body", body)
+            .toString()
+        authed(
+            context,
+            "POST",
+            "/rest/v1/messenger_direct_messages",
+            body = payload,
+            prefer = "return=minimal",
+        )
+    }
+
+    private suspend fun authed(
+        context: Context,
+        method: String,
+        path: String,
+        body: String? = null,
+        prefer: String? = null,
+    ): String {
+        val session = savedSession(context) ?: throw IOException("Please sign in again.")
+        var (code, text) = request(
+            method,
+            BASE + path,
+            body = body,
+            bearer = session.accessToken,
+            prefer = prefer,
+        )
+        if (code == 401) {
+            val fresh = refresh(context, session) ?: throw IOException("Your session ended. Sign in again.")
+            val retry = request(method, BASE + path, body = body, bearer = fresh.accessToken, prefer = prefer)
+            code = retry.first
+            text = retry.second
+        }
+        if (code !in 200..299) throw IOException(readError(text, "Request failed."))
+        return text
+    }
+
+    private fun JSONObject.toAccount(): YavqoAccount {
+        val handle = optString("handle")
+        return YavqoAccount(
+            id = getString("id"),
+            handle = handle,
+            name = optString("display_name").ifBlank { handle },
+            bio = optString("bio"),
+            avatarUrl = optString("avatar_url"),
+            verified = optBoolean("isVerified", false),
+        )
     }
 
     private suspend fun refresh(context: Context, session: YavqoSession): YavqoSession? =
@@ -147,6 +233,7 @@ object YavqoBackend {
         url: String,
         body: String?,
         bearer: String?,
+        prefer: String? = null,
     ): Pair<Int, String> {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -159,6 +246,7 @@ object YavqoBackend {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
+            if (prefer != null) setRequestProperty("Prefer", prefer)
         }
         try {
             if (body != null) {
