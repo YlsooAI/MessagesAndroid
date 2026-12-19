@@ -28,8 +28,8 @@ android {
         applicationId = "com.yavqo.helloworld"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.0.5"
+        versionCode = 6
+        versionName = "0.0.6"
 
         // JarvisAI key for the Sunlight chat, bundled by default.
         // local.properties or the environment can override it.
