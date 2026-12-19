@@ -34,6 +34,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,15 +45,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -59,6 +65,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +74,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yavqo.helloworld.update.UpdateManager
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,7 +125,7 @@ private val conversations = listOf(
     Conversation(
         id = "sunlight",
         name = "Sunlight",
-        snippet = "You: Hi",
+        snippet = "Hi! How can I help you?",
         time = "7 Min.",
         sparkle = true,
     ),
@@ -494,6 +502,15 @@ private fun FilterChip(@DrawableRes icon: Int, label: String, modifier: Modifier
 
 @Composable
 private fun ChatScreen(conversation: Conversation, onBack: () -> Unit) {
+    if (conversation.id == "sunlight") {
+        SunlightChatScreen(conversation = conversation, onBack = onBack)
+    } else {
+        MockChatScreen(conversation = conversation, onBack = onBack)
+    }
+}
+
+@Composable
+private fun MockChatScreen(conversation: Conversation, onBack: () -> Unit) {
     Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
         Column(
             modifier = Modifier
@@ -652,6 +669,250 @@ private fun ChatScreen(conversation: Conversation, onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+private data class SunlightMessage(val text: String, val fromUser: Boolean)
+
+@Composable
+private fun SunlightChatScreen(conversation: Conversation, onBack: () -> Unit) {
+    var messages by remember {
+        mutableStateOf(listOf(SunlightMessage("Hi! I'm Sunlight. How can I help you?", false)))
+    }
+    var input by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+
+    fun send() {
+        val text = input.trim()
+        if (text.isEmpty() || sending) return
+        input = ""
+        error = null
+        val history = messages + SunlightMessage(text, true)
+        messages = history
+        sending = true
+        scope.launch {
+            try {
+                val answer = SunlightApi.reply(history.map { SunlightApi.Turn(it.fromUser, it.text) })
+                messages = messages + SunlightMessage(answer, false)
+            } catch (e: Exception) {
+                error = e.message ?: "Can't reach Sunlight. Check your connection."
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    LaunchedEffect(messages.size, sending) {
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_back),
+                        contentDescription = "Back",
+                        tint = colorResource(R.color.y_ink),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(colorResource(R.color.y_blue_soft)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_sparkle),
+                        contentDescription = null,
+                        tint = colorResource(R.color.y_blue),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = conversation.name,
+                    color = colorResource(R.color.y_ink),
+                    fontFamily = JakartaSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 20.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_more_vert),
+                        contentDescription = "More",
+                        tint = colorResource(R.color.y_ink),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Spacer(Modifier.height(4.dp))
+                messages.forEach { message ->
+                    SunlightBubble(message)
+                }
+                if (sending) {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        Text(
+                            text = "Sunlight is typing…",
+                            color = colorResource(R.color.y_muted),
+                            fontFamily = JakartaSans,
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp))
+                                .background(colorResource(R.color.y_soft))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+                error?.let { message ->
+                    Text(
+                        text = message,
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(colorResource(R.color.y_soft))
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add_circle),
+                        contentDescription = "Add attachment",
+                        tint = colorResource(R.color.y_blue),
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (input.isEmpty()) {
+                            Text(
+                                text = "Text message",
+                                color = colorResource(R.color.y_muted),
+                                fontFamily = JakartaSans,
+                                fontSize = 16.sp,
+                            )
+                        }
+                        BasicTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = colorResource(R.color.y_ink),
+                                fontFamily = JakartaSans,
+                                fontSize = 16.sp,
+                            ),
+                            cursorBrush = SolidColor(colorResource(R.color.y_blue)),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { send() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_emoji),
+                        contentDescription = "Emoji",
+                        tint = colorResource(R.color.y_blue),
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Icon(
+                        painter = painterResource(R.drawable.ic_image),
+                        contentDescription = "Photo",
+                        tint = colorResource(R.color.y_blue),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                val canSend = input.isNotBlank() && !sending
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (canSend) colorResource(R.color.y_blue)
+                            else colorResource(R.color.y_blue).copy(alpha = 0.5f),
+                        )
+                        .clickable(enabled = canSend) { send() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_send),
+                        contentDescription = "Send",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SunlightBubble(message: SunlightMessage) {
+    val shape = if (message.fromUser) {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
+    } else {
+        RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
+    }
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (message.fromUser) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Text(
+            text = message.text,
+            color = if (message.fromUser) Color.White else colorResource(R.color.y_ink),
+            fontFamily = JakartaSans,
+            fontSize = 16.sp,
+            lineHeight = 24.sp,
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clip(shape)
+                .background(
+                    if (message.fromUser) colorResource(R.color.y_blue)
+                    else colorResource(R.color.y_soft),
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        )
     }
 }
 

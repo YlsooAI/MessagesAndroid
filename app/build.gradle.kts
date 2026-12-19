@@ -30,6 +30,10 @@ android {
         targetSdk = 37
         versionCode = 3
         versionName = "0.0.3"
+
+        // JarvisAI key for the Sunlight chat. Lives in local.properties or the environment.
+        val jarvisKey = signingValue("JARVIS_API_KEY").orEmpty().replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "JARVIS_API_KEY", "\"$jarvisKey\"")
     }
 
     signingConfigs {
