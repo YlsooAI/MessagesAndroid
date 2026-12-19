@@ -1,11 +1,18 @@
 package com.yavqo.helloworld
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
@@ -46,6 +53,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -77,10 +85,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.yavqo.helloworld.update.UpdateManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -887,8 +899,158 @@ private fun ChatScreen(conversation: Conversation, onBack: () -> Unit) {
     }
 }
 
+private data class VoiceNote(val id: String, val path: String, val durationMs: Long)
+
+private fun voicePrefsKey(chatId: String) = "voice_" + chatId
+
+private fun loadVoiceNotes(context: Context, chatId: String): List<VoiceNote> {
+    val raw = context.getSharedPreferences("voice_messages", Context.MODE_PRIVATE)
+        .getString(voicePrefsKey(chatId), null) ?: return emptyList()
+    val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+    return (0 until array.length()).mapNotNull { index ->
+        val row = array.optJSONObject(index) ?: return@mapNotNull null
+        val path = row.optString("path")
+        if (path.isBlank() || !File(path).exists()) return@mapNotNull null
+        VoiceNote(row.optString("id"), path, row.optLong("durationMs"))
+    }
+}
+
+private fun saveVoiceNotes(context: Context, chatId: String, notes: List<VoiceNote>) {
+    val array = JSONArray()
+    notes.forEach { note ->
+        array.put(
+            JSONObject()
+                .put("id", note.id)
+                .put("path", note.path)
+                .put("durationMs", note.durationMs),
+        )
+    }
+    context.getSharedPreferences("voice_messages", Context.MODE_PRIVATE)
+        .edit()
+        .putString(voicePrefsKey(chatId), array.toString())
+        .apply()
+}
+
+private fun formatVoiceTime(seconds: Int): String = "%d:%02d".format(seconds / 60, seconds % 60)
+
 @Composable
 private fun MockChatScreen(conversation: Conversation, onBack: () -> Unit) {
+    val context = LocalContext.current
+    var notes by remember(conversation.id) { mutableStateOf(loadVoiceNotes(context, conversation.id)) }
+    var recording by remember { mutableStateOf(false) }
+    var recordSeconds by remember { mutableStateOf(0) }
+    var chatError by remember { mutableStateOf<String?>(null) }
+    var playingId by remember { mutableStateOf<String?>(null) }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recordFile by remember { mutableStateOf<File?>(null) }
+    var recordStart by remember { mutableStateOf(0L) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            runCatching { player?.stop() }
+            runCatching { player?.release() }
+        }
+    }
+
+    LaunchedEffect(recording) {
+        while (recording) {
+            recordSeconds = ((System.currentTimeMillis() - recordStart) / 1000).toInt()
+            delay(200)
+        }
+    }
+
+    fun startRecording() {
+        chatError = null
+        val dir = File(context.filesDir, "voice").apply { mkdirs() }
+        val file = File(dir, UUID.randomUUID().toString() + ".m4a")
+        try {
+            @Suppress("DEPRECATION")
+            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioEncodingBitRate(64000)
+            r.setAudioSamplingRate(44100)
+            r.setOutputFile(file.absolutePath)
+            r.prepare()
+            r.start()
+            recorder = r
+            recordFile = file
+            recordStart = System.currentTimeMillis()
+            recordSeconds = 0
+            recording = true
+        } catch (e: Exception) {
+            chatError = "Can't start recording."
+            runCatching { file.delete() }
+        }
+    }
+
+    fun stopRecording(save: Boolean) {
+        val r = recorder ?: return
+        val file = recordFile
+        val duration = System.currentTimeMillis() - recordStart
+        recording = false
+        recorder = null
+        recordFile = null
+        runCatching { r.stop() }
+        runCatching { r.release() }
+        if (save && file != null && file.exists() && duration >= 500) {
+            val updated = notes + VoiceNote(UUID.randomUUID().toString(), file.absolutePath, duration)
+            notes = updated
+            saveVoiceNotes(context, conversation.id, updated)
+        } else if (file != null) {
+            runCatching { file.delete() }
+        }
+    }
+
+    fun togglePlay(note: VoiceNote) {
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+        if (playingId == note.id) {
+            playingId = null
+            return
+        }
+        playingId = null
+        try {
+            val p = MediaPlayer()
+            p.setDataSource(note.path)
+            p.prepare()
+            p.setOnCompletionListener {
+                runCatching { it.release() }
+                if (player === it) player = null
+                playingId = null
+            }
+            p.start()
+            player = p
+            playingId = note.id
+        } catch (e: Exception) {
+            chatError = "Can't play this voice message."
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) startRecording()
+        else chatError = "Microphone permission is needed to record."
+    }
+
+    fun onMicClick() {
+        if (recording) {
+            stopRecording(save = true)
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            startRecording()
+        } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
         Column(
             modifier = Modifier
@@ -902,7 +1064,10 @@ private fun MockChatScreen(conversation: Conversation, onBack: () -> Unit) {
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = {
+                    if (recording) stopRecording(save = false)
+                    onBack()
+                }) {
                     Icon(
                         painter = painterResource(R.drawable.ic_arrow_back),
                         contentDescription = "Back",
@@ -984,6 +1149,24 @@ private fun MockChatScreen(conversation: Conversation, onBack: () -> Unit) {
                 )
                 Spacer(Modifier.height(12.dp))
                 MessageBubble(chatMessages[1])
+                notes.forEach { note ->
+                    Spacer(Modifier.height(12.dp))
+                    VoiceBubble(
+                        note = note,
+                        playing = playingId == note.id,
+                        onPlay = { togglePlay(note) },
+                    )
+                }
+                chatError?.let { message ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = message,
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 Spacer(Modifier.height(18.dp))
             }
 
@@ -1010,8 +1193,9 @@ private fun MockChatScreen(conversation: Conversation, onBack: () -> Unit) {
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Text message",
-                        color = colorResource(R.color.y_muted),
+                        text = if (recording) "Recording… " + formatVoiceTime(recordSeconds) + " · tap to stop"
+                        else "Text message",
+                        color = if (recording) colorResource(R.color.y_blue) else colorResource(R.color.y_muted),
                         fontFamily = JakartaSans,
                         fontSize = 16.sp,
                         modifier = Modifier.weight(1f),
@@ -1035,12 +1219,13 @@ private fun MockChatScreen(conversation: Conversation, onBack: () -> Unit) {
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(colorResource(R.color.y_blue)),
+                        .background(colorResource(R.color.y_blue))
+                        .clickable { onMicClick() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_mic),
-                        contentDescription = "Voice message",
+                        painter = painterResource(if (recording) R.drawable.ic_stop else R.drawable.ic_mic),
+                        contentDescription = if (recording) "Stop recording" else "Voice message",
                         tint = Color.White,
                         modifier = Modifier.size(24.dp),
                     )
@@ -1325,6 +1510,42 @@ private fun SunlightBubble(message: SunlightMessage) {
                     .clip(shape)
                     .background(colorResource(R.color.y_soft))
                     .padding(horizontal = 16.dp, vertical = 14.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceBubble(note: VoiceNote, playing: Boolean, onPlay: () -> Unit) {
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp))
+                .background(colorResource(R.color.y_blue))
+                .clickable(onClick = onPlay)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
+                contentDescription = if (playing) "Pause" else "Play",
+                tint = Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Icon(
+                painter = painterResource(R.drawable.ic_mic),
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.8f),
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = formatVoiceTime((note.durationMs / 1000).toInt()),
+                color = Color.White,
+                fontFamily = JakartaSans,
+                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp,
             )
         }
     }
