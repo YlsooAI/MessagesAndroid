@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -30,12 +31,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -46,7 +48,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,33 +57,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import com.yavqo.helloworld.messenger.ChatMessage
-import com.yavqo.helloworld.messenger.ChatSummary
-import com.yavqo.helloworld.messenger.MessengerApi
-import com.yavqo.helloworld.messenger.MessengerUser
 import com.yavqo.helloworld.update.UpdateManager
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.LocalDate
-import java.time.OffsetDateTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -116,9 +108,70 @@ private val JakartaSans = FontFamily(
     Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
 )
 
-private data class OpenChat(val id: String, val title: String)
+// Mock data, styled after the reference screens.
 
-private data class UserSummary(val id: String, val name: String)
+private data class Conversation(
+    val id: String,
+    val name: String,
+    val snippet: String,
+    val time: String,
+    val unread: Int = 0,
+    val sparkle: Boolean = false,
+)
+
+private data class Bubble(val text: String, val link: String? = null)
+
+private val conversations = listOf(
+    Conversation(
+        id = "sunlight",
+        name = "Sunlight",
+        snippet = "Hi! How can I help you?",
+        time = "7 Min.",
+        sparkle = true,
+    ),
+    Conversation(
+        id = "66245",
+        name = "66245",
+        snippet = "Um den angeforderten Dienst zu bezahlen, muss dein Guthaben…",
+        time = "08:55",
+        unread = 17,
+    ),
+    Conversation(
+        id = "chess",
+        name = "Chess",
+        snippet = "Dein Chess Verifizierungscode ist 307794",
+        time = "Fr",
+        unread = 2,
+    ),
+    Conversation(
+        id = "gmx",
+        name = "GMX",
+        snippet = "Ihr Code für die Identitätsprüfung",
+        time = "Fr",
+    ),
+    Conversation(
+        id = "google",
+        name = "Google",
+        snippet = "G-576969 is your Google verification code. Don't share yo…",
+        time = "Fr",
+    ),
+    Conversation(
+        id = "stripe",
+        name = "Stripe",
+        snippet = "Your Stripe verification code is 482913",
+        time = "Mi",
+    ),
+)
+
+private const val ALDI_MESSAGE =
+    "Um den angeforderten Dienst zu bezahlen, muss dein Guthaben aufgeladen werden, " +
+        "z.B. in der ALDI TALK App oder unter www.meinalditalk.de. Bitte beachte, dass " +
+        "Startguthaben nicht für diesen Dienst verwendet werden kann. Dein ALDI TALK Team"
+
+private val chatMessages = listOf(
+    Bubble(ALDI_MESSAGE, link = "www.meinalditalk.de"),
+    Bubble(ALDI_MESSAGE, link = "www.meinalditalk.de"),
+)
 
 private val searchFilters = listOf(
     "Unread" to R.drawable.ic_unread,
@@ -136,138 +189,36 @@ fun MessengerApp(
     update: UpdateManager.State = UpdateManager.State(),
     onUpdate: () -> Unit = {},
 ) {
-    val context = LocalContext.current
-    var me by remember { mutableStateOf<MessengerUser?>(null) }
-    var startError by remember { mutableStateOf<String?>(null) }
-    var startAttempt by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(startAttempt) {
-        startError = null
-        try {
-            me = MessengerApi.ensureUser(context)
-        } catch (error: Exception) {
-            startError = "Can't reach messages. Check your connection."
-        }
-    }
-
     var searching by remember { mutableStateOf(false) }
-    var openChat by remember { mutableStateOf<OpenChat?>(null) }
-    var refreshTick by remember { mutableIntStateOf(0) }
+    var openChat by remember { mutableStateOf<Conversation?>(null) }
 
     BackHandler(enabled = searching || openChat != null) {
-        if (openChat != null) {
-            openChat = null
-            refreshTick++
-        } else {
-            searching = false
-        }
+        if (openChat != null) openChat = null else searching = false
     }
 
-    val user = me
     val chat = openChat
     when {
-        user == null -> StartScreen(
-            error = startError,
-            onRetry = { startAttempt++ },
-        )
         chat != null -> ChatScreen(
-            chatId = chat.id,
-            title = chat.title,
-            me = user,
-            onBack = {
-                openChat = null
-                refreshTick++
-            },
+            conversation = chat,
+            onBack = { openChat = null },
         )
-        searching -> SearchScreen(
-            me = user,
-            onBack = { searching = false },
-            onOpenChat = { id, title ->
-                searching = false
-                openChat = OpenChat(id, title)
-            },
-        )
+        searching -> SearchScreen(onBack = { searching = false })
         else -> InboxScreen(
-            me = user,
-            refreshKey = refreshTick,
             update = update,
             onUpdate = onUpdate,
             onSearch = { searching = true },
-            onOpenChat = { id, title -> openChat = OpenChat(id, title) },
+            onOpenChat = { openChat = it },
         )
-    }
-}
-
-@Composable
-private fun StartScreen(error: String?, onRetry: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = "Messages",
-                color = colorResource(R.color.y_ink),
-                fontFamily = JakartaSans,
-                fontWeight = FontWeight.Light,
-                fontSize = 34.sp,
-            )
-            if (error != null) {
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = error,
-                    color = colorResource(R.color.y_muted),
-                    fontFamily = JakartaSans,
-                    fontSize = 15.sp,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(16.dp))
-                Button(
-                    onClick = onRetry,
-                    shape = RoundedCornerShape(percent = 50),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colorResource(R.color.y_blue),
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text(text = "Try again", fontFamily = JakartaSans, fontSize = 15.sp)
-                }
-            }
-        }
     }
 }
 
 @Composable
 private fun InboxScreen(
-    me: MessengerUser,
-    refreshKey: Int,
     update: UpdateManager.State,
     onUpdate: () -> Unit,
     onSearch: () -> Unit,
-    onOpenChat: (id: String, title: String) -> Unit,
+    onOpenChat: (Conversation) -> Unit,
 ) {
-    var chats by remember { mutableStateOf<List<ChatSummary>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var showNewChat by remember { mutableStateOf(false) }
-
-    LaunchedEffect(me.id, refreshKey) {
-        while (true) {
-            try {
-                chats = MessengerApi.listConversations(me)
-                error = null
-            } catch (e: Exception) {
-                error = "Can't load conversations"
-            }
-            loading = false
-            delay(3000)
-        }
-    }
-
     Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
         Column(
             modifier = Modifier
@@ -309,7 +260,7 @@ private fun InboxScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = me.name.firstOrNull()?.uppercase() ?: "Y",
+                        text = "L",
                         color = Color.White,
                         fontFamily = JakartaSans,
                         fontWeight = FontWeight.Medium,
@@ -339,38 +290,12 @@ private fun InboxScreen(
                         .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                         .background(colorResource(R.color.y_soft)),
                 ) {
-                    if (chats.isEmpty() && !loading) {
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(32.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = if (error != null) error.orEmpty() else "No messages yet",
-                                color = colorResource(R.color.y_ink),
-                                fontFamily = JakartaSans,
-                                fontSize = 17.sp,
+                    LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 128.dp)) {
+                        items(conversations, key = { it.id }) { conversation ->
+                            ConversationRow(
+                                conversation = conversation,
+                                onClick = { onOpenChat(conversation) },
                             )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Tap the blue button to start a chat.",
-                                color = colorResource(R.color.y_muted),
-                                fontFamily = JakartaSans,
-                                fontSize = 14.sp,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    } else {
-                        LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 128.dp)) {
-                            items(chats, key = { it.id }) { chat ->
-                                ConversationRow(
-                                    title = chat.title,
-                                    snippet = chat.snippet.ifBlank { "Say hi" },
-                                    time = formatConversationTime(chat.timestamp),
-                                    unread = chat.unread,
-                                    onClick = { onOpenChat(chat.id, chat.title) },
-                                )
-                            }
                         }
                     }
                 }
@@ -400,8 +325,7 @@ private fun InboxScreen(
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape)
-                            .background(colorResource(R.color.y_blue))
-                            .clickable { showNewChat = true },
+                            .background(colorResource(R.color.y_blue)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -415,27 +339,10 @@ private fun InboxScreen(
             }
         }
     }
-
-    if (showNewChat) {
-        NewChatDialog(
-            me = me,
-            onDismiss = { showNewChat = false },
-            onOpenChat = { id, title ->
-                showNewChat = false
-                onOpenChat(id, title)
-            },
-        )
-    }
 }
 
 @Composable
-private fun ConversationRow(
-    title: String,
-    snippet: String,
-    time: String,
-    unread: Int,
-    onClick: () -> Unit,
-) {
+private fun ConversationRow(conversation: Conversation, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -447,32 +354,35 @@ private fun ConversationRow(
             modifier = Modifier
                 .size(56.dp)
                 .clip(CircleShape)
-                .background(colorResource(R.color.y_avatar)),
+                .background(
+                    if (conversation.sparkle) colorResource(R.color.y_blue_soft)
+                    else colorResource(R.color.y_avatar),
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = title.firstOrNull()?.uppercase() ?: "?",
-                color = colorResource(R.color.y_ink),
-                fontFamily = JakartaSans,
-                fontWeight = FontWeight.Medium,
-                fontSize = 22.sp,
+            Icon(
+                painter = painterResource(
+                    if (conversation.sparkle) R.drawable.ic_sparkle else R.drawable.ic_person,
+                ),
+                contentDescription = null,
+                tint = if (conversation.sparkle) colorResource(R.color.y_blue)
+                else colorResource(R.color.y_muted),
+                modifier = Modifier.size(if (conversation.sparkle) 28.dp else 32.dp),
             )
         }
         Spacer(Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = title,
+                    text = conversation.name,
                     color = colorResource(R.color.y_ink),
                     fontFamily = JakartaSans,
                     fontWeight = FontWeight.Normal,
                     fontSize = 18.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = time,
+                    text = conversation.time,
                     color = colorResource(R.color.y_muted),
                     fontFamily = JakartaSans,
                     fontSize = 12.sp,
@@ -481,7 +391,7 @@ private fun ConversationRow(
             Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.Top) {
                 Text(
-                    text = snippet,
+                    text = conversation.snippet,
                     color = colorResource(R.color.y_muted),
                     fontFamily = JakartaSans,
                     fontSize = 15.sp,
@@ -490,7 +400,7 @@ private fun ConversationRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (unread > 0) {
+                if (conversation.unread > 0) {
                     Spacer(Modifier.width(10.dp))
                     Box(
                         modifier = Modifier
@@ -501,7 +411,7 @@ private fun ConversationRow(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = unread.toString(),
+                            text = conversation.unread.toString(),
                             color = Color.White,
                             fontFamily = JakartaSans,
                             fontWeight = FontWeight.Medium,
@@ -515,221 +425,7 @@ private fun ConversationRow(
 }
 
 @Composable
-private fun NewChatDialog(
-    me: MessengerUser,
-    onDismiss: () -> Unit,
-    onOpenChat: (id: String, title: String) -> Unit,
-) {
-    var users by remember { mutableStateOf<List<UserSummary>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var newName by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(Unit) {
-        try {
-            users = MessengerApi.listOtherUsers(me).map { UserSummary(it.id, it.name) }
-        } catch (e: Exception) {
-            error = "Can't load contacts"
-        }
-        loading = false
-    }
-
-    fun openWith(user: MessengerUser) {
-        if (busy) return
-        busy = true
-        error = null
-        scope.launch {
-            try {
-                val chatId = MessengerApi.startDirectChat(me, user)
-                onOpenChat(chatId, user.name)
-            } catch (e: Exception) {
-                error = "Can't start chat"
-                busy = false
-            }
-        }
-    }
-
-    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = colorResource(R.color.y_canvas),
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = "New chat",
-                    color = colorResource(R.color.y_ink),
-                    fontFamily = JakartaSans,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 22.sp,
-                )
-                Spacer(Modifier.height(12.dp))
-                if (loading) {
-                    Text(
-                        text = "Loading…",
-                        color = colorResource(R.color.y_muted),
-                        fontFamily = JakartaSans,
-                        fontSize = 15.sp,
-                    )
-                } else if (users.isNotEmpty()) {
-                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
-                        items(users, key = { it.id }) { user ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable { openWith(MessengerUser(user.id, user.name)) }
-                                    .padding(vertical = 10.dp, horizontal = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(colorResource(R.color.y_avatar)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = user.name.firstOrNull()?.uppercase() ?: "?",
-                                        color = colorResource(R.color.y_ink),
-                                        fontFamily = JakartaSans,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 16.sp,
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Text(
-                                    text = user.name,
-                                    color = colorResource(R.color.y_ink),
-                                    fontFamily = JakartaSans,
-                                    fontSize = 16.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Or add a contact",
-                    color = colorResource(R.color.y_muted),
-                    fontFamily = JakartaSans,
-                    fontSize = 13.sp,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(23.dp))
-                            .background(colorResource(R.color.y_soft))
-                            .padding(horizontal = 16.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (newName.isEmpty()) {
-                            Text(
-                                text = "Name",
-                                color = colorResource(R.color.y_muted),
-                                fontFamily = JakartaSans,
-                                fontSize = 15.sp,
-                            )
-                        }
-                        BasicTextField(
-                            value = newName,
-                            onValueChange = { newName = it },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = colorResource(R.color.y_ink),
-                                fontFamily = JakartaSans,
-                                fontSize = 15.sp,
-                            ),
-                            cursorBrush = SolidColor(colorResource(R.color.y_blue)),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Button(
-                        onClick = {
-                            val name = newName.trim()
-                            if (name.isEmpty() || busy) return@Button
-                            busy = true
-                            error = null
-                            scope.launch {
-                                try {
-                                    val contact = MessengerApi.createContact(name)
-                                    users = users + UserSummary(contact.id, contact.name)
-                                    newName = ""
-                                    busy = false
-                                } catch (e: Exception) {
-                                    error = "Can't add contact"
-                                    busy = false
-                                }
-                            }
-                        },
-                        enabled = newName.isNotBlank() && !busy,
-                        shape = RoundedCornerShape(percent = 50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colorResource(R.color.y_blue),
-                            contentColor = Color.White,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                    ) {
-                        Text(text = "Add", fontFamily = JakartaSans, fontSize = 14.sp)
-                    }
-                }
-                if (error != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = error.orEmpty(),
-                        color = colorResource(R.color.y_muted),
-                        fontFamily = JakartaSans,
-                        fontSize = 13.sp,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Text(
-                        text = "Close",
-                        color = colorResource(R.color.y_blue),
-                        fontFamily = JakartaSans,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 15.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { if (!busy) onDismiss() }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchScreen(
-    me: MessengerUser,
-    onBack: () -> Unit,
-    onOpenChat: (id: String, title: String) -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    var chats by remember { mutableStateOf<List<ChatSummary>>(emptyList()) }
-
-    LaunchedEffect(me.id) {
-        try {
-            chats = MessengerApi.listConversations(me)
-        } catch (e: Exception) {
-            chats = emptyList()
-        }
-    }
-
-    val matches = if (query.isBlank()) emptyList() else chats.filter {
-        it.title.contains(query, ignoreCase = true) || it.snippet.contains(query, ignoreCase = true)
-    }
-    val ink = colorResource(R.color.y_ink)
-    val muted = colorResource(R.color.y_muted)
-    val blue = colorResource(R.color.y_blue)
-
+private fun SearchScreen(onBack: () -> Unit) {
     Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
         Column(
             modifier = Modifier
@@ -751,35 +447,17 @@ private fun SearchScreen(
                     Icon(
                         painter = painterResource(R.drawable.ic_arrow_back),
                         contentDescription = "Back",
-                        tint = ink,
+                        tint = colorResource(R.color.y_ink),
                         modifier = Modifier.size(24.dp),
                     )
                 }
                 Spacer(Modifier.width(4.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "Search messages",
-                            color = muted,
-                            fontFamily = JakartaSans,
-                            fontSize = 17.sp,
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = ink,
-                            fontFamily = JakartaSans,
-                            fontSize = 17.sp,
-                        ),
-                        cursorBrush = SolidColor(blue),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Search messages",
+                    color = colorResource(R.color.y_muted),
+                    fontFamily = JakartaSans,
+                    fontSize = 17.sp,
+                )
             }
             Spacer(Modifier.height(14.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -791,30 +469,12 @@ private fun SearchScreen(
                     }
                 }
             }
-            if (matches.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                    items(matches, key = { it.id }) { chat ->
-                        ConversationRow(
-                            title = chat.title,
-                            snippet = chat.snippet.ifBlank { "Say hi" },
-                            time = formatConversationTime(chat.timestamp),
-                            unread = chat.unread,
-                            onClick = { onOpenChat(chat.id, chat.title) },
-                        )
-                    }
-                }
-            }
         }
     }
 }
 
 @Composable
-private fun FilterChip(
-    icon: Int,
-    label: String,
-    modifier: Modifier = Modifier,
-) {
+private fun FilterChip(@DrawableRes icon: Int, label: String, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .height(56.dp)
@@ -840,64 +500,214 @@ private fun FilterChip(
     }
 }
 
-private sealed interface ChatRow {
-    data class Day(val label: String) : ChatRow
-    data class Bubble(val message: ChatMessage) : ChatRow
+@Composable
+private fun ChatScreen(conversation: Conversation, onBack: () -> Unit) {
+    if (conversation.id == "sunlight") {
+        SunlightChatScreen(conversation = conversation, onBack = onBack)
+    } else {
+        MockChatScreen(conversation = conversation, onBack = onBack)
+    }
 }
 
 @Composable
-private fun ChatScreen(
-    chatId: String,
-    title: String,
-    me: MessengerUser,
-    onBack: () -> Unit,
-) {
-    var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var draft by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-
-    LaunchedEffect(chatId) {
-        while (true) {
-            try {
-                messages = MessengerApi.listMessages(chatId, me)
-                error = null
-                MessengerApi.markRead(chatId, me)
-            } catch (e: Exception) {
-                error = "Can't reach messages"
+private fun MockChatScreen(conversation: Conversation, onBack: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_back),
+                        contentDescription = "Back",
+                        tint = colorResource(R.color.y_ink),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(colorResource(R.color.y_avatar)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_person),
+                        contentDescription = null,
+                        tint = colorResource(R.color.y_muted),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = conversation.name,
+                    color = colorResource(R.color.y_ink),
+                    fontFamily = JakartaSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 20.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_phone),
+                        contentDescription = "Call",
+                        tint = colorResource(R.color.y_ink),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                IconButton(onClick = { }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_more_vert),
+                        contentDescription = "More",
+                        tint = colorResource(R.color.y_ink),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
-            delay(2000)
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Yesterday • 09:25",
+                    color = colorResource(R.color.y_muted),
+                    fontFamily = JakartaSans,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                MessageBubble(chatMessages[0])
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = "Sent with Yavqo",
+                    color = colorResource(R.color.y_muted),
+                    fontFamily = JakartaSans,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(26.dp))
+                Text(
+                    text = "08:55",
+                    color = colorResource(R.color.y_muted),
+                    fontFamily = JakartaSans,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                MessageBubble(chatMessages[1])
+                Spacer(Modifier.height(18.dp))
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(colorResource(R.color.y_soft))
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add_circle),
+                        contentDescription = "Add attachment",
+                        tint = colorResource(R.color.y_blue),
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Text message",
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 16.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        painter = painterResource(R.drawable.ic_emoji),
+                        contentDescription = "Emoji",
+                        tint = colorResource(R.color.y_blue),
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Icon(
+                        painter = painterResource(R.drawable.ic_image),
+                        contentDescription = "Photo",
+                        tint = colorResource(R.color.y_blue),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(colorResource(R.color.y_blue)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_mic),
+                        contentDescription = "Voice message",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
         }
     }
+}
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+private data class SunlightMessage(val text: String, val fromUser: Boolean)
+
+@Composable
+private fun SunlightChatScreen(conversation: Conversation, onBack: () -> Unit) {
+    var messages by remember {
+        mutableStateOf(listOf(SunlightMessage("Hi! I'm Sunlight. How can I help you?", false)))
     }
+    var input by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
 
     fun send() {
-        val text = draft.trim()
+        val text = input.trim()
         if (text.isEmpty() || sending) return
+        input = ""
+        error = null
+        val history = messages + SunlightMessage(text, true)
+        messages = history
         sending = true
-        draft = ""
         scope.launch {
             try {
-                MessengerApi.sendMessage(chatId, me, text)
-                messages = MessengerApi.listMessages(chatId, me)
-                error = null
+                val answer = SunlightApi.reply(history.map { SunlightApi.Turn(it.fromUser, it.text) })
+                messages = messages + SunlightMessage(answer, false)
             } catch (e: Exception) {
-                draft = text
-                error = "Message not sent"
+                error = e.message ?: "Can't reach Sunlight. Check your connection."
+            } finally {
+                sending = false
             }
-            sending = false
         }
     }
 
-    val rows = buildChatRows(messages)
-    val ink = colorResource(R.color.y_ink)
-    val muted = colorResource(R.color.y_muted)
-    val blue = colorResource(R.color.y_blue)
+    LaunchedEffect(messages.size, sending) {
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
         Column(
@@ -916,7 +726,7 @@ private fun ChatScreen(
                     Icon(
                         painter = painterResource(R.drawable.ic_arrow_back),
                         contentDescription = "Back",
-                        tint = ink,
+                        tint = colorResource(R.color.y_ink),
                         modifier = Modifier.size(24.dp),
                     )
                 }
@@ -924,88 +734,72 @@ private fun ChatScreen(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(colorResource(R.color.y_avatar)),
+                        .background(colorResource(R.color.y_blue_soft)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = title.firstOrNull()?.uppercase() ?: "?",
-                        color = ink,
-                        fontFamily = JakartaSans,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 16.sp,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        color = ink,
-                        fontFamily = JakartaSans,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 20.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (error != null) {
-                        Text(
-                            text = error.orEmpty(),
-                            color = muted,
-                            fontFamily = JakartaSans,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-                IconButton(onClick = { }) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_phone),
-                        contentDescription = "Call",
-                        tint = ink,
+                        painter = painterResource(R.drawable.ic_sparkle),
+                        contentDescription = null,
+                        tint = colorResource(R.color.y_blue),
                         modifier = Modifier.size(22.dp),
                     )
                 }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = conversation.name,
+                    color = colorResource(R.color.y_ink),
+                    fontFamily = JakartaSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 20.sp,
+                    modifier = Modifier.weight(1f),
+                )
                 IconButton(onClick = { }) {
                     Icon(
                         painter = painterResource(R.drawable.ic_more_vert),
                         contentDescription = "More",
-                        tint = ink,
+                        tint = colorResource(R.color.y_ink),
                         modifier = Modifier.size(22.dp),
                     )
                 }
             }
 
-            LazyColumn(
-                state = listState,
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (messages.isEmpty()) {
-                    item {
+                Spacer(Modifier.height(4.dp))
+                messages.forEach { message ->
+                    SunlightBubble(message)
+                }
+                if (sending) {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                         Text(
-                            text = "No messages yet. Say hi!",
-                            color = muted,
+                            text = "Sunlight is typing…",
+                            color = colorResource(R.color.y_muted),
                             fontFamily = JakartaSans,
                             fontSize = 14.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(top = 32.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp))
+                                .background(colorResource(R.color.y_soft))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
                 }
-                items(rows) { row ->
-                    when (row) {
-                        is ChatRow.Day -> Text(
-                            text = row.label,
-                            color = muted,
-                            fontFamily = JakartaSans,
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        )
-                        is ChatRow.Bubble -> MessageBubble(row.message)
-                    }
+                error?.let { message ->
+                    Text(
+                        text = message,
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    )
                 }
+                Spacer(Modifier.height(6.dp))
             }
 
             Row(
@@ -1017,73 +811,73 @@ private fun ChatScreen(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 52.dp)
+                        .height(52.dp)
                         .clip(RoundedCornerShape(26.dp))
                         .background(colorResource(R.color.y_soft))
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_add_circle),
                         contentDescription = "Add attachment",
-                        tint = blue,
+                        tint = colorResource(R.color.y_blue),
                         modifier = Modifier.size(24.dp),
                     )
                     Spacer(Modifier.width(10.dp))
-                    Box(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
-                        if (draft.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (input.isEmpty()) {
                             Text(
                                 text = "Text message",
-                                color = muted,
+                                color = colorResource(R.color.y_muted),
                                 fontFamily = JakartaSans,
                                 fontSize = 16.sp,
                             )
                         }
                         BasicTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            textStyle = TextStyle(
-                                color = ink,
+                            value = input,
+                            onValueChange = { input = it },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = colorResource(R.color.y_ink),
                                 fontFamily = JakartaSans,
                                 fontSize = 16.sp,
                             ),
-                            cursorBrush = SolidColor(blue),
-                            maxLines = 4,
+                            cursorBrush = SolidColor(colorResource(R.color.y_blue)),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = { send() }),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
                     Icon(
                         painter = painterResource(R.drawable.ic_emoji),
                         contentDescription = "Emoji",
-                        tint = blue,
+                        tint = colorResource(R.color.y_blue),
                         modifier = Modifier.size(24.dp),
                     )
                     Spacer(Modifier.width(10.dp))
                     Icon(
                         painter = painterResource(R.drawable.ic_image),
                         contentDescription = "Photo",
-                        tint = blue,
+                        tint = colorResource(R.color.y_blue),
                         modifier = Modifier.size(24.dp),
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                val canSend = draft.isNotBlank() && !sending
+                val canSend = input.isNotBlank() && !sending
                 Box(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(if (canSend) blue else blue.copy(alpha = 0.55f))
-                        .clickable { send() },
+                        .background(
+                            if (canSend) colorResource(R.color.y_blue)
+                            else colorResource(R.color.y_blue).copy(alpha = 0.5f),
+                        )
+                        .clickable(enabled = canSend) { send() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        painter = painterResource(
-                            if (draft.isNotBlank()) R.drawable.ic_send else R.drawable.ic_mic,
-                        ),
-                        contentDescription = if (draft.isNotBlank()) "Send" else "Voice message",
+                        painter = painterResource(R.drawable.ic_send),
+                        contentDescription = "Send",
                         tint = Color.White,
                         modifier = Modifier.size(24.dp),
                     )
@@ -1093,44 +887,70 @@ private fun ChatScreen(
     }
 }
 
-private fun buildChatRows(messages: List<ChatMessage>): List<ChatRow> {
-    val rows = ArrayList<ChatRow>()
-    var lastDay: LocalDate? = null
-    for (message in messages) {
-        val day = parseDay(message.createdAt)
-        if (day != null && day != lastDay) {
-            rows += ChatRow.Day("${dayName(day)} • ${clock(message.createdAt)}")
-            lastDay = day
-        }
-        rows += ChatRow.Bubble(message)
-    }
-    return rows
-}
-
 @Composable
-private fun MessageBubble(message: ChatMessage) {
-    val outgoing = message.outgoing
-    val bubbleColor = if (outgoing) colorResource(R.color.y_blue) else colorResource(R.color.y_soft)
-    val textColor = if (outgoing) Color.White else colorResource(R.color.y_ink)
-    val shape = if (outgoing) {
-        RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
+private fun SunlightBubble(message: SunlightMessage) {
+    val shape = if (message.fromUser) {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
     } else {
         RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
     }
     Box(
         modifier = Modifier.fillMaxWidth(),
-        contentAlignment = if (outgoing) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment = if (message.fromUser) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         Text(
-            text = message.body,
-            color = textColor,
+            text = message.text,
+            color = if (message.fromUser) Color.White else colorResource(R.color.y_ink),
             fontFamily = JakartaSans,
             fontSize = 16.sp,
             lineHeight = 24.sp,
             modifier = Modifier
                 .widthIn(max = 320.dp)
                 .clip(shape)
-                .background(bubbleColor)
+                .background(
+                    if (message.fromUser) colorResource(R.color.y_blue)
+                    else colorResource(R.color.y_soft),
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        )
+    }
+}
+
+@Composable
+private fun MessageBubble(bubble: Bubble) {
+    val ink = colorResource(R.color.y_ink)
+    val blue = colorResource(R.color.y_blue)
+    val text = buildAnnotatedString {
+        val link = bubble.link
+        if (link == null || !bubble.text.contains(link)) {
+            append(bubble.text)
+        } else {
+            val parts = bubble.text.split(link)
+            parts.forEachIndexed { index, part ->
+                append(part)
+                if (index < parts.size - 1) {
+                    withStyle(SpanStyle(color = blue, textDecoration = TextDecoration.Underline)) {
+                        append(link)
+                    }
+                }
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 40.dp),
+    ) {
+        Text(
+            text = text,
+            color = ink,
+            fontFamily = JakartaSans,
+            fontSize = 16.sp,
+            lineHeight = 24.sp,
+            modifier = Modifier
+                .widthIn(max = 340.dp)
+                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp))
+                .background(colorResource(R.color.y_soft))
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         )
     }
@@ -1172,46 +992,30 @@ private fun UpdateButton(update: UpdateManager.State, onClick: () -> Unit) {
     }
 }
 
-private fun parseInstant(iso: String): OffsetDateTime? =
-    try {
-        OffsetDateTime.parse(iso)
-    } catch (error: Exception) {
-        null
-    }
-
-private fun parseDay(iso: String): LocalDate? =
-    parseInstant(iso)?.atZoneSameInstant(ZoneId.systemDefault())?.toLocalDate()
-
-private fun clock(iso: String): String =
-    parseInstant(iso)
-        ?.atZoneSameInstant(ZoneId.systemDefault())
-        ?.format(DateTimeFormatter.ofPattern("HH:mm"))
-        ?: ""
-
-private fun dayName(day: LocalDate): String {
-    val today = LocalDate.now()
-    return when (day) {
-        today -> "Today"
-        today.minusDays(1) -> "Yesterday"
-        else -> day.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
-    }
-}
-
-private fun formatConversationTime(iso: String): String {
-    val zoned = parseInstant(iso)?.atZoneSameInstant(ZoneId.systemDefault()) ?: return ""
-    val day = zoned.toLocalDate()
-    val today = LocalDate.now()
-    return when {
-        day == today -> zoned.format(DateTimeFormatter.ofPattern("HH:mm"))
-        day == today.minusDays(1) -> "Yesterday"
-        day > today.minusDays(7) -> zoned.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault()))
-        else -> zoned.format(DateTimeFormatter.ofPattern("dd.MM.", Locale.getDefault()))
-    }
-}
-
-@Preview(name = "Start light", showBackground = true)
-@Preview(name = "Start dark", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(name = "Inbox light", showBackground = true)
+@Preview(name = "Inbox dark", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
-private fun StartPreview() {
-    StartScreen(error = null, onRetry = {})
+private fun InboxPreview() {
+    InboxScreen(
+        update = UpdateManager.State(
+            status = UpdateManager.Status.Available,
+            version = "0.0.3",
+        ),
+        onUpdate = {},
+        onSearch = {},
+        onOpenChat = {},
+    )
+}
+
+@Preview(name = "Search light", showBackground = true)
+@Composable
+private fun SearchPreview() {
+    SearchScreen(onBack = {})
+}
+
+@Preview(name = "Chat light", showBackground = true)
+@Preview(name = "Chat dark", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun ChatPreview() {
+    ChatScreen(conversation = conversations[1], onBack = {})
 }
