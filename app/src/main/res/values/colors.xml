@@ -7,6 +7,9 @@
     <!-- Colour: surfaces -->
     <color name="y_canvas">#FFFFFF</color>
     <color name="y_soft">#F1F4F7</color>
+    <color name="y_avatar">#E3EAF1</color>
+    <color name="y_muted">#5B6B75</color>
+    <color name="y_blue_soft">#E6F0FC</color>
 
     <!-- Launcher -->
     <color name="ic_launcher_background">#FFFFFF</color>

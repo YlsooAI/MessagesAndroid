@@ -3,5 +3,8 @@
     <color name="y_canvas">#050815</color>
     <color name="y_soft">#161B2C</color>
     <color name="y_ink">#F1F4F7</color>
+    <color name="y_avatar">#263144</color>
+    <color name="y_muted">#9AA7B8</color>
+    <color name="y_blue_soft">#16264A</color>
     <color name="ic_launcher_background">#050815</color>
 </resources>
