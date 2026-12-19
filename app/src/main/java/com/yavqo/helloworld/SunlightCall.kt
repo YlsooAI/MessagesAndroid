@@ -57,6 +57,7 @@ internal class SunlightCall(
     @Volatile private var modelBusy = false
     @Volatile private var speaking = false
     @Volatile private var lastPhase: CallPhase? = null
+    @Volatile private var videoReady = false
 
     fun start() {
         scope.launch { runCall() }
@@ -68,6 +69,21 @@ internal class SunlightCall(
         runCatching { socket?.close() }
         audioQueue.close()
         scope.cancel()
+    }
+
+    /** Send one JPEG frame as video input. The Live API takes about 1 frame per second. */
+    fun sendVideo(jpeg: ByteArray) {
+        if (stopped || !videoReady || jpeg.isEmpty()) return
+        val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
+        sendJson(
+            JSONObject().put(
+                "realtimeInput",
+                JSONObject().put(
+                    "video",
+                    JSONObject().put("data", b64).put("mimeType", "image/jpeg"),
+                ),
+            ).toString(),
+        )
     }
 
     private suspend fun runCall() {
@@ -174,6 +190,7 @@ internal class SunlightCall(
             return
         }
         if (json.has("setupComplete")) {
+            videoReady = true
             onEvent(CallEvent.Ready)
             modelBusy = false
             setPhase(CallPhase.Listening)
@@ -352,6 +369,8 @@ internal class SunlightCall(
             "You are Sunlight, the friendly AI assistant inside Yavqo Messages. " +
                 "You are on a live voice call with the user. Reply in the user's language. " +
                 "Speak in clear, warm, natural sentences. Keep answers short unless the user asks for detail. " +
-                "Do not use markdown, lists or symbols that cannot be spoken."
+                "Do not use markdown, lists or symbols that cannot be spoken. " +
+                "The user can share the phone camera or the screen with you as images during the call. " +
+                "When you get an image, look at it and use it in your answer when it helps."
     }
 }

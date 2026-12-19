@@ -1,11 +1,14 @@
 package com.yavqo.helloworld
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -1165,9 +1168,47 @@ private fun SunlightCallScreen(
     var call by remember { mutableStateOf<SunlightCall?>(null) }
     var userOpen by remember { mutableStateOf(false) }
     var assistantOpen by remember { mutableStateOf(false) }
+    var cameraOn by remember { mutableStateOf(false) }
+    var frontCamera by remember { mutableStateOf(false) }
+    var sharingScreen by remember { mutableStateOf(false) }
+    var cameraShare by remember { mutableStateOf<CameraShare?>(null) }
     val scrollState = rememberScrollState()
 
+    fun stopCamera() {
+        cameraShare?.stop()
+        cameraShare = null
+        cameraOn = false
+    }
+
+    fun stopScreen() {
+        ScreenShareSink.onFrame = null
+        ScreenShareSink.onStopped = null
+        ScreenShareService.stop(context)
+        sharingScreen = false
+    }
+
+    fun startCamera(front: Boolean) {
+        stopScreen()
+        stopCamera()
+        frontCamera = front
+        val c = CameraShare(
+            context = context.applicationContext,
+            onFrame = { frame -> call?.sendVideo(frame) },
+            onError = { message ->
+                scope.launch {
+                    error = message
+                    cameraOn = false
+                }
+            },
+        )
+        cameraShare = c
+        c.start(front)
+        cameraOn = true
+    }
+
     fun close() {
+        stopCamera()
+        stopScreen()
         call?.stop()
         call = null
         onClose(lines)
@@ -1225,6 +1266,8 @@ private fun SunlightCallScreen(
                     }
                     is CallEvent.Ended -> {
                         if (error == null) phase = "Call ended"
+                        stopCamera()
+                        stopScreen()
                     }
                 }
             }
@@ -1249,8 +1292,77 @@ private fun SunlightCallScreen(
         }
     }
 
+    var pendingCameraFront by remember { mutableStateOf(false) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) startCamera(pendingCameraFront)
+        else error = "Camera permission is needed to share the camera."
+    }
+    val screenLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            stopCamera()
+            ScreenShareSink.onFrame = { frame -> call?.sendVideo(frame) }
+            ScreenShareSink.onStopped = {
+                scope.launch {
+                    sharingScreen = false
+                    ScreenShareSink.onFrame = null
+                    ScreenShareSink.onStopped = null
+                }
+            }
+            ScreenShareService.start(context, result.resultCode, data)
+            sharingScreen = true
+        }
+    }
+
+    fun toggleCamera() {
+        if (cameraOn) {
+            stopCamera()
+        } else {
+            pendingCameraFront = frontCamera
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                startCamera(frontCamera)
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+    }
+
+    fun toggleScreen() {
+        if (sharingScreen) {
+            stopScreen()
+        } else {
+            val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+            if (manager == null) {
+                error = "Screen sharing is not available on this phone."
+            } else {
+                runCatching { screenLauncher.launch(manager.createScreenCaptureIntent()) }
+                    .onFailure { error = "Screen sharing is not available on this phone." }
+            }
+        }
+    }
+
+    fun flipCamera() {
+        val c = cameraShare ?: return
+        c.flip()
+        frontCamera = c.isFront
+    }
+
     val latestCall by rememberUpdatedState(call)
-    DisposableEffect(Unit) { onDispose { latestCall?.stop() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            latestCall?.stop()
+            cameraShare?.stop()
+            ScreenShareSink.onFrame = null
+            ScreenShareSink.onStopped = null
+            ScreenShareService.stop(context)
+        }
+    }
     BackHandler(enabled = true) { close() }
 
     LaunchedEffect(lines.size, phase) {
@@ -1317,9 +1429,36 @@ private fun SunlightCallScreen(
                 }
                 Spacer(Modifier.height(6.dp))
             }
+            Row(
+                modifier = Modifier.padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CallOptionButton(
+                    icon = R.drawable.ic_camera,
+                    label = if (cameraOn) "Camera on" else "Camera",
+                    active = cameraOn,
+                    enabled = connected,
+                    onClick = { toggleCamera() },
+                )
+                CallOptionButton(
+                    icon = R.drawable.ic_flip_camera,
+                    label = if (frontCamera) "Front" else "Back",
+                    active = false,
+                    enabled = cameraOn,
+                    onClick = { flipCamera() },
+                )
+                CallOptionButton(
+                    icon = R.drawable.ic_screen_share,
+                    label = if (sharingScreen) "Screen on" else "Share screen",
+                    active = sharingScreen,
+                    enabled = connected,
+                    onClick = { toggleScreen() },
+                )
+            }
             Box(
                 modifier = Modifier
-                    .padding(vertical = 24.dp)
+                    .padding(top = 20.dp, bottom = 24.dp)
                     .size(64.dp)
                     .clip(CircleShape)
                     .background(Color(0xFFE5484D))
@@ -1336,6 +1475,50 @@ private fun SunlightCallScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun CallOptionButton(
+    @DrawableRes icon: Int,
+    label: String,
+    active: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val tint = when {
+        !enabled -> colorResource(R.color.y_muted).copy(alpha = 0.5f)
+        active -> Color.White
+        else -> colorResource(R.color.y_blue)
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        active -> colorResource(R.color.y_blue)
+                        else -> colorResource(R.color.y_blue_soft).copy(alpha = if (enabled) 1f else 0.5f)
+                    },
+                )
+                .clickable(enabled = enabled) { onClick() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = label,
+            color = colorResource(R.color.y_muted),
+            fontFamily = JakartaSans,
+            fontSize = 12.sp,
+        )
     }
 }
 
