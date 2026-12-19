@@ -28,14 +28,19 @@ android {
         applicationId = "com.yavqo.helloworld"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10
-        versionName = "0.1.0"
+        versionCode = 11
+        versionName = "0.1.1"
 
         // JarvisAI key for the Sunlight chat, bundled by default.
         // local.properties or the environment can override it.
         val jarvisKey = (signingValue("JARVIS_API_KEY") ?: "sk-938ccaf586704aa9c798988bc835b5e4ade6922b8d73d3090a6e3666da5990b0")
             .replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "JARVIS_API_KEY", "\"$jarvisKey\"")
+
+        // Gemini API key for Sunlight voice calls (Gemini Live). Not bundled by default.
+        val geminiKey = (signingValue("GEMINI_API_KEY") ?: "")
+            .replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiKey\"")
     }
 
     signingConfigs {

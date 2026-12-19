@@ -126,9 +126,9 @@ private suspend fun listenRealtime(accessToken: String, onEvent: () -> Unit) {
 private const val HOST = "ikjugnimawkoatkbvpgk.supabase.co"
 private const val KEY = "sb_publishable_X4TxQSmN52bx_1bf6jIMPQ_8c2k81CM"
 
-private class WsFrame(val opcode: Int, val payload: ByteArray)
+internal class WsFrame(val opcode: Int, val payload: ByteArray)
 
-private fun readLine(input: InputStream): String {
+internal fun readLine(input: InputStream): String {
     val builder = StringBuilder()
     while (true) {
         val b = input.read()
@@ -138,7 +138,7 @@ private fun readLine(input: InputStream): String {
     return builder.toString()
 }
 
-private fun readExactly(input: InputStream, count: Int): ByteArray {
+internal fun readExactly(input: InputStream, count: Int): ByteArray {
     val buffer = ByteArray(count)
     var offset = 0
     while (offset < count) {
@@ -149,7 +149,7 @@ private fun readExactly(input: InputStream, count: Int): ByteArray {
     return buffer
 }
 
-private fun readFrame(input: InputStream): WsFrame? {
+internal fun readFrame(input: InputStream): WsFrame? {
     val first = input.read()
     if (first < 0) return null
     val second = input.read()
@@ -176,7 +176,7 @@ private fun readFrame(input: InputStream): WsFrame? {
     return WsFrame(opcode, payload)
 }
 
-private fun writeFrame(output: OutputStream, opcode: Int, payload: ByteArray) {
+internal fun writeFrame(output: OutputStream, opcode: Int, payload: ByteArray) {
     output.write(0x80 or opcode)
     val length = payload.size
     when {

@@ -60,10 +60,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -923,6 +925,7 @@ private fun SunlightChatScreen(conversation: Conversation, onBack: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var callOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
@@ -948,6 +951,18 @@ private fun SunlightChatScreen(conversation: Conversation, onBack: () -> Unit) {
 
     LaunchedEffect(messages.size, sending) {
         scrollState.animateScrollTo(scrollState.maxValue)
+    }
+
+    if (callOpen) {
+        SunlightCallScreen(
+            conversation = conversation,
+            onClose = { added ->
+                if (added.isNotEmpty()) messages = messages + added
+                callOpen = false
+                error = null
+            },
+        )
+        return
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
@@ -994,6 +1009,14 @@ private fun SunlightChatScreen(conversation: Conversation, onBack: () -> Unit) {
                     fontSize = 20.sp,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = { callOpen = true }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_phone),
+                        contentDescription = "Call Sunlight",
+                        tint = colorResource(R.color.y_blue),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
                 IconButton(onClick = { }) {
                     Icon(
                         painter = painterResource(R.drawable.ic_more_vert),
@@ -1123,6 +1146,194 @@ private fun SunlightChatScreen(conversation: Conversation, onBack: () -> Unit) {
                         modifier = Modifier.size(24.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SunlightCallScreen(
+    conversation: Conversation,
+    onClose: (List<SunlightMessage>) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var phase by remember { mutableStateOf("Connecting…") }
+    var connected by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var lines by remember { mutableStateOf<List<SunlightMessage>>(emptyList()) }
+    var call by remember { mutableStateOf<SunlightCall?>(null) }
+    var userOpen by remember { mutableStateOf(false) }
+    var assistantOpen by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+
+    fun close() {
+        call?.stop()
+        call = null
+        onClose(lines)
+    }
+
+    fun start() {
+        error = null
+        phase = "Connecting…"
+        connected = false
+        val c = SunlightCall(BuildConfig.GEMINI_API_KEY) { event ->
+            scope.launch {
+                when (event) {
+                    is CallEvent.Ready -> {
+                        connected = true
+                        phase = "Listening…"
+                    }
+                    is CallEvent.Phase -> {
+                        if (connected) {
+                            phase = when (event.phase) {
+                                CallPhase.Connecting -> "Connecting…"
+                                CallPhase.Listening -> "Listening…"
+                                CallPhase.Thinking -> "Sunlight is thinking…"
+                                CallPhase.Speaking -> "Sunlight is speaking…"
+                            }
+                        }
+                        if (event.phase == CallPhase.Speaking) userOpen = false
+                        else if (event.phase != CallPhase.Connecting) {
+                            userOpen = false
+                            assistantOpen = false
+                        }
+                    }
+                    is CallEvent.UserText -> {
+                        val last = lines.lastOrNull()
+                        if (last != null && last.fromUser && userOpen) {
+                            lines = lines.dropLast(1) + SunlightMessage(last.text + event.text, true)
+                        } else {
+                            lines = lines + SunlightMessage(event.text, true)
+                            userOpen = true
+                            assistantOpen = false
+                        }
+                    }
+                    is CallEvent.SunlightText -> {
+                        val last = lines.lastOrNull()
+                        if (last != null && !last.fromUser && assistantOpen) {
+                            lines = lines.dropLast(1) + SunlightMessage(last.text + event.text, false)
+                        } else {
+                            lines = lines + SunlightMessage(event.text, false)
+                            assistantOpen = true
+                            userOpen = false
+                        }
+                    }
+                    is CallEvent.Error -> {
+                        error = event.message
+                        phase = "Call ended"
+                    }
+                    is CallEvent.Ended -> {
+                        if (error == null) phase = "Call ended"
+                    }
+                }
+            }
+        }
+        call = c
+        c.start()
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) start() else error = "Microphone permission is needed for a call."
+    }
+
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            start()
+        } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val latestCall by rememberUpdatedState(call)
+    DisposableEffect(Unit) { onDispose { latestCall?.stop() } }
+    BackHandler(enabled = true) { close() }
+
+    LaunchedEffect(lines.size, phase) {
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colorResource(R.color.y_canvas)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(48.dp))
+            Box(
+                modifier = Modifier
+                    .size(96.dp)
+                    .clip(CircleShape)
+                    .background(colorResource(R.color.y_blue_soft)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_sparkle),
+                    contentDescription = null,
+                    tint = colorResource(R.color.y_blue),
+                    modifier = Modifier.size(44.dp),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = conversation.name,
+                color = colorResource(R.color.y_ink),
+                fontFamily = JakartaSans,
+                fontWeight = FontWeight.Medium,
+                fontSize = 26.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = phase,
+                color = colorResource(R.color.y_muted),
+                fontFamily = JakartaSans,
+                fontSize = 15.sp,
+            )
+            Spacer(Modifier.height(18.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                lines.forEach { line -> SunlightBubble(line) }
+                error?.let { message ->
+                    Text(
+                        text = message,
+                        color = colorResource(R.color.y_muted),
+                        fontFamily = JakartaSans,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 24.dp)
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFE5484D))
+                    .clickable { close() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_phone),
+                    contentDescription = "End call",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .rotate(135f),
+                )
             }
         }
     }
