@@ -115,8 +115,8 @@ private data class Bubble(val text: String, val link: String? = null)
 
 private val conversations = listOf(
     Conversation(
-        id = "gemini",
-        name = "Gemini",
+        id = "sunlight",
+        name = "Sunlight",
         snippet = "You: Hi",
         time = "7 Min.",
         sparkle = true,
