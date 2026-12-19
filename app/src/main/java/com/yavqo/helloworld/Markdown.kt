@@ -14,8 +14,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -140,11 +143,14 @@ private fun inlineMarkdown(
             token.startsWith("[") -> {
                 val end = token.indexOf("](")
                 val label = token.substring(1, end)
-                withStyle(
-                    SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-                ) {
-                    append(label)
-                }
+                val url = token.substring(end + 2, token.length - 1)
+                val link = LinkAnnotation.Url(
+                    url = url,
+                    styles = TextLinkStyles(
+                        style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                    ),
+                )
+                withLink(link) { append(label) }
             }
             else -> append(token)
         }
